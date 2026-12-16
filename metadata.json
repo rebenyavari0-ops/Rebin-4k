@@ -1,0 +1,6 @@
+{
+  "name": "Rebin 4K",
+  "description": "Rebin 4K — سیستەمی پریمێمی تەلەفزیۆنی ئینتەرنێتی (IPTV) بە دیزاینی ڕەش و ئاڵتوونی بۆ ئەندرۆید تیڤی و مۆبایل لەگەڵ پانێڵی بەڕێوەبەرایەتی تایبەت.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

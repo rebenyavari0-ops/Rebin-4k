@@ -1,0 +1,149 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidAdminId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        request.auth.token.email == 'rebayavari36@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidCategory(data, catId) {
+      return data.keys().hasAll(['id', 'name_ku', 'slug', 'type', 'sort_order', 'is_active', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'name_ku', 'slug', 'type', 'sort_order', 'is_active', 'createdAt']) &&
+        data.id is string && data.id == catId && isValidId(data.id) &&
+        data.name_ku is string && data.name_ku.size() >= 1 && data.name_ku.size() <= 60 &&
+        data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 80 && data.slug.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.type is string && data.type in ['live', 'movie', 'series'] &&
+        data.sort_order is int && data.sort_order >= 0 && data.sort_order <= 10000 &&
+        data.is_active is int && data.is_active in [0, 1] &&
+        data.createdAt is timestamp;
+    }
+
+    function isSafeLogoUrl(url) {
+      return url is string && url.size() <= 65000 && (
+        url == '' ||
+        url.matches('^https?://.+') ||
+        url.matches('^/uploads/logos/[a-zA-Z0-9_\\.\\-]+$') ||
+        url.matches('^/src/assets/images/[a-zA-Z0-9_\\.\\-]+$') ||
+        url.matches('^data:image/(png|jpeg|jpg|webp|gif);base64,.*')
+      );
+    }
+
+    function isValidChannel(data, chId) {
+      return data.keys().hasAll([
+          'id', 'number', 'name', 'stream_url', 'stream_type',
+          'category_id', 'logo_url', 'quality', 'description',
+          'is_active', 'total_views', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'number', 'name', 'stream_url', 'stream_type',
+          'category_id', 'logo_url', 'quality', 'description',
+          'is_active', 'total_views', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == chId && isValidId(data.id) &&
+        data.number is int && data.number >= 1 && data.number <= 99999 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.stream_url is string && data.stream_url.size() >= 8 && data.stream_url.size() <= 1000 && data.stream_url.matches('^https?://.+') &&
+        data.stream_type is string && data.stream_type in ['live', 'movie', 'series'] &&
+        data.category_id is string && isValidId(data.category_id) &&
+        isSafeLogoUrl(data.logo_url) &&
+        data.quality is string && data.quality in ['4K', 'FHD', 'HD'] &&
+        data.description is string && data.description.size() <= 500 &&
+        data.is_active is int && data.is_active in [0, 1] &&
+        data.total_views is int && data.total_views >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        data.uid is string && data.uid == adminId && isValidAdminId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && (resource.data.is_active == 1 || isAdmin());
+      allow list: if resource.data.is_active == 1 || isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(categoryId) &&
+        isValidCategory(incoming(), categoryId) &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(categoryId) &&
+        isValidCategory(incoming(), categoryId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name_ku', 'slug', 'type', 'sort_order', 'is_active']);
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    match /channels/{channelId} {
+      allow get: if isValidId(channelId) && (resource.data.is_active == 1 || isAdmin());
+      allow list: if resource.data.is_active == 1 || isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(channelId) &&
+        isValidChannel(incoming(), channelId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/categories/$(incoming().category_id));
+      allow update: if isAdmin() &&
+        isValidId(channelId) &&
+        isValidChannel(incoming(), channelId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/categories/$(incoming().category_id)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'number', 'name', 'stream_url', 'stream_type', 'category_id',
+          'logo_url', 'quality', 'description', 'is_active', 'total_views', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(channelId);
+    }
+
+    match /admins/{adminId} {
+      allow get: if isAdmin() && isValidAdminId(adminId);
+      allow list: if false;
+      allow create: if isAdmin() &&
+        isValidAdminId(adminId) &&
+        isValidAdminRecord(incoming(), adminId) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidAdminId(adminId) && adminId != request.auth.uid;
+    }
+  }
+}

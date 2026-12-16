@@ -1,0 +1,163 @@
+{
+  "entities": {
+    "Category": {
+      "title": "Category",
+      "description": "IPTV channel, movie, or series category shown in Rebin 4K.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name_ku": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["live", "movie", "series"]
+        },
+        "sort_order": {
+          "type": "integer"
+        },
+        "is_active": {
+          "type": "integer",
+          "enum": [0, 1]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name_ku", "slug", "type", "sort_order", "is_active", "createdAt"]
+    },
+    "Channel": {
+      "title": "Channel",
+      "description": "Live TV channel, movie, or series item published to Rebin 4K.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "stream_url": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 1000,
+          "pattern": "^https?://.+"
+        },
+        "stream_type": {
+          "type": "string",
+          "enum": ["live", "movie", "series"]
+        },
+        "category_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "logo_url": {
+          "type": "string",
+          "maxLength": 65000
+        },
+        "quality": {
+          "type": "string",
+          "enum": ["4K", "FHD", "HD"]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "is_active": {
+          "type": "integer",
+          "enum": [0, 1]
+        },
+        "total_views": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "number",
+        "name",
+        "stream_url",
+        "stream_type",
+        "category_id",
+        "logo_url",
+        "quality",
+        "description",
+        "is_active",
+        "total_views",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized Rebin 4K administrator registry entry keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/categories/{categoryId}": {
+      "schema": {
+        "$ref": "#/entities/Category"
+      },
+      "description": "Publicly readable IPTV categories managed strictly by verified admins."
+    },
+    "/channels/{channelId}": {
+      "schema": {
+        "$ref": "#/entities/Channel"
+      },
+      "description": "Active IPTV channels, movies, and series readable by players and managed strictly by verified admins."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminRecord"
+      },
+      "description": "Verified administrator allowlist documents keyed by UID."
+    }
+  }
+}

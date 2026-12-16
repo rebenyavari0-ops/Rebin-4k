@@ -1,0 +1,29 @@
+{
+  "id": "/",
+  "name": "Rebin 4K — ڕێبین 4 کەی",
+  "short_name": "Rebin 4K",
+  "description": "سیستەمی پریمێمی تەلەفزیۆنی ئینتەرنێتی (IPTV) بە دیزاینی ڕەش و ئاڵتوونی بۆ ئەندرۆید تیڤی و مۆبایل.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#09090B",
+  "theme_color": "#D4AF37",
+  "orientation": "any",
+  "lang": "ckb",
+  "dir": "rtl",
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "/assets/aistudio/IMG_4374_f4bb51a5.jpeg",
+      "sizes": "192x192",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/aistudio/IMG_4374_f4bb51a5.jpeg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}
