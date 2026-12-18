@@ -1016,9 +1016,8 @@ export function PlayerApp({
             </div>
             <div className="space-y-2.5 pt-1">
               <a
-                href="https://github.com/rebenyavari0-ops/Rebin-4k/releases/latest/download/Rebin-4K-TV.apk"
-                target="_blank"
-                rel="noopener noreferrer"
+                href="/Rebin-4K-TV.apk"
+                download="Rebin-4K-TV.apk"
                 className="w-full min-h-[44px] rounded-xl bg-[#D4AF37] text-[#09090B] font-bold text-sm hover:bg-[#F5D061] transition-colors flex items-center justify-center gap-2"
               >
                 <Download className="w-4 h-4" />

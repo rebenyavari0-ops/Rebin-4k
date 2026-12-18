@@ -4,7 +4,15 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|src/assets/|manifest\\.webmanifest).*)",
+      "source": "/Rebin-4K-TV.apk",
+      "destination": "/api/download-apk"
+    },
+    {
+      "source": "/download",
+      "destination": "/api/download-apk"
+    },
+    {
+      "source": "/((?!api/|assets/|src/assets/|manifest\\.webmanifest|Rebin-4K-TV\\.apk|download).*)",
       "destination": "/index.html"
     }
   ]
