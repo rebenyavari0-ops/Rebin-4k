@@ -268,20 +268,20 @@ export function PlayerApp({
   return (
     <div className="min-h-screen bg-[#09090B] text-[#F5F2EB] flex flex-col">
       {/* Top Bar Contract: 3 Clean Zones */}
-      <header className="sticky top-0 z-30 bg-[#09090B]/95 backdrop-blur-md border-b border-white/10">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-30 bg-[#09090B] border-b border-white/10 pt-[env(safe-area-inset-top)]">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-8">
           {/* Zone 1: Brand Wordmark */}
           <button
             type="button"
             onClick={() => setSection('home')}
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 tv-focusable rounded-lg py-1"
+            className="flex items-center gap-2 sm:gap-2.5 whitespace-nowrap shrink-0 tv-focusable rounded-lg py-1"
           >
             <img
               src={BRAND_ASSETS.logo}
               alt="Rebin 4K"
-              className="h-10 aspect-video rounded-lg object-cover border border-white/15"
+              className="h-9 sm:h-10 aspect-video rounded-lg object-cover border border-white/15"
             />
-            <span className="font-display text-xl font-bold tracking-tight text-[#F5D061]">
+            <span className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#F5D061]">
               Rebin 4K
             </span>
           </button>
@@ -873,7 +873,7 @@ export function PlayerApp({
       </main>
 
       {/* Mobile Bottom Navigation Bar */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#09090B]/95 backdrop-blur-md border-t border-white/10">
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#09090B]/95 backdrop-blur-md border-t border-white/10 pb-[env(safe-area-inset-bottom)]">
         <div className="grid grid-cols-5 h-14 items-center">
           {[
             { id: 'home' as const, label: 'سەرەکی', icon: Home },
