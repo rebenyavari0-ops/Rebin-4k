@@ -60,7 +60,9 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setTextZoom(100);
         settings.setUserAgentString(settings.getUserAgentString() + " Rebin4K-AndroidTV/1.0");
+        webView.requestFocus();
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -203,8 +205,20 @@ public class MainActivity extends Activity {
             hideSystemUi();
             return;
         }
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
+        if (webView != null) {
+            webView.evaluateJavascript(
+                    "(function(){return window.__rebinHandleBack?Boolean(window.__rebinHandleBack()):false;})()",
+                    value -> {
+                        if ("true".equals(value)) {
+                            return;
+                        }
+                        if (webView != null && webView.canGoBack()) {
+                            webView.goBack();
+                        } else {
+                            MainActivity.super.onBackPressed();
+                        }
+                    }
+            );
             return;
         }
         super.onBackPressed();
@@ -212,9 +226,24 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getKeyCode() == KeyEvent.KEYCODE_MENU && event.getAction() == KeyEvent.ACTION_UP) {
-            if (webView != null) {
+        if (event.getAction() == KeyEvent.ACTION_UP && webView != null) {
+            int code = event.getKeyCode();
+            if (code == KeyEvent.KEYCODE_MENU) {
                 webView.reload();
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_CHANNEL_UP || code == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+                webView.evaluateJavascript("window.__rebinStepChannel && window.__rebinStepChannel(-1);", null);
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_CHANNEL_DOWN || code == KeyEvent.KEYCODE_MEDIA_NEXT) {
+                webView.evaluateJavascript("window.__rebinStepChannel && window.__rebinStepChannel(1);", null);
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    || code == KeyEvent.KEYCODE_MEDIA_PLAY
+                    || code == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+                webView.evaluateJavascript("window.__rebinTogglePlay && window.__rebinTogglePlay();", null);
                 return true;
             }
         }

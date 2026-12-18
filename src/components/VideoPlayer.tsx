@@ -24,6 +24,7 @@ interface VideoPlayerProps {
   onPrevChannel?: () => void;
   onNextChannel?: () => void;
   onFullscreenChange?: (isFullscreen: boolean) => void;
+  fullscreenSignal?: number;
   compact?: boolean;
 }
 
@@ -76,6 +77,7 @@ export function VideoPlayer({
   onPrevChannel,
   onNextChannel,
   onFullscreenChange,
+  fullscreenSignal = 0,
   compact = false,
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -472,18 +474,56 @@ export function VideoPlayer({
     }
   };
 
+  const isAndroidTvWebView =
+    typeof navigator !== 'undefined' && navigator.userAgent.includes('Rebin4K-AndroidTV');
+
   // Lock body scroll and notify parent while custom fullscreen is active
   useEffect(() => {
     onFullscreenChange?.(cssFullscreen);
-    if (!cssFullscreen) return;
+    const win = window as unknown as {
+      __rebinExitFullscreen?: () => boolean;
+      __rebinTogglePlay?: () => void;
+    };
+    win.__rebinExitFullscreen = () => {
+      if (cssFullscreen) {
+        setCssFullscreen(false);
+        setIsFullscreen(false);
+        return true;
+      }
+      if (document.fullscreenElement) {
+        void document.exitFullscreen?.().catch(() => {});
+        return true;
+      }
+      return false;
+    };
+    win.__rebinTogglePlay = () => {
+      togglePlay();
+    };
+
+    if (!cssFullscreen) {
+      return () => {
+        delete win.__rebinExitFullscreen;
+        delete win.__rebinTogglePlay;
+      };
+    }
 
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' || e.key === 'Backspace') {
+        e.preventDefault();
         setCssFullscreen(false);
         setIsFullscreen(false);
+      } else if (e.key === 'ArrowUp' && onPrevChannel) {
+        e.preventDefault();
+        onPrevChannel();
+      } else if (e.key === 'ArrowDown' && onNextChannel) {
+        e.preventDefault();
+        onNextChannel();
+      } else if (e.key === ' ' || e.key === 'MediaPlayPause') {
+        e.preventDefault();
+        togglePlay();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -491,8 +531,10 @@ export function VideoPlayer({
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
+      delete win.__rebinExitFullscreen;
+      delete win.__rebinTogglePlay;
     };
-  }, [cssFullscreen, onFullscreenChange]);
+  }, [cssFullscreen, onFullscreenChange, onPrevChannel, onNextChannel]);
 
   const toggleFullscreen = () => {
     const el = containerRef.current;
@@ -511,9 +553,9 @@ export function VideoPlayer({
       return;
     }
 
-    // Use native container fullscreen on Android/Desktop; use seamless CSS fullscreen on iPhone/iPad Safari
-    // so the <video> never enters AVPlayerViewController and never pauses when exiting fullscreen.
-    if (document.fullscreenEnabled && typeof el.requestFullscreen === 'function') {
+    // Use seamless CSS fullscreen on iPhone/iPad Safari AND inside Android TV WebView
+    // so playback never pauses, blanks out, or drops the custom TV remote controls.
+    if (!isAndroidTvWebView && document.fullscreenEnabled && typeof el.requestFullscreen === 'function') {
       void el.requestFullscreen().catch(() => {
         setCssFullscreen(true);
         setIsFullscreen(true);
@@ -523,6 +565,18 @@ export function VideoPlayer({
       setIsFullscreen(true);
     }
   };
+
+  // Allow parent (e.g., pressing OK on the already-active channel on TV) to enter fullscreen
+  const lastFullscreenSignalRef = useRef(fullscreenSignal);
+  useEffect(() => {
+    if (fullscreenSignal !== lastFullscreenSignalRef.current) {
+      lastFullscreenSignalRef.current = fullscreenSignal;
+      if (channel && !cssFullscreen && !document.fullscreenElement) {
+        setCssFullscreen(true);
+        setIsFullscreen(true);
+      }
+    }
+  }, [fullscreenSignal, channel, cssFullscreen]);
 
   const togglePip = () => {
     const video = videoRef.current;

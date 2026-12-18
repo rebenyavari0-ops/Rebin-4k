@@ -10,6 +10,7 @@ import {
   Film,
   Gamepad2,
   Home,
+  Maximize2,
   Radio,
   RefreshCw,
   Search,
@@ -67,11 +68,25 @@ export function PlayerApp({
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const [isVideoFullscreen, setIsVideoFullscreen] = useState(false);
+  const [fullscreenSignal, setFullscreenSignal] = useState(0);
+  const isAndroidTv = useMemo(
+    () => typeof navigator !== 'undefined' && navigator.userAgent.includes('Rebin4K-AndroidTV'),
+    []
+  );
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<{
     prompt: () => Promise<void>;
     userChoice: Promise<{ outcome: string }>;
   } | null>(null);
   const [focusedIndex, setFocusedIndex] = useState(0);
+
+  useEffect(() => {
+    if (isAndroidTv) {
+      document.documentElement.classList.add('tv-mode');
+    }
+    return () => {
+      document.documentElement.classList.remove('tv-mode');
+    };
+  }, [isAndroidTv]);
 
   const [favorites, setFavorites] = useState<string[]>(() => loadJsonStorage<string[]>(FAVORITES_KEY, []));
   const [recentIds, setRecentIds] = useState<string[]>(() => loadJsonStorage<string[]>(RECENT_KEY, []));
@@ -134,6 +149,16 @@ export function PlayerApp({
       }
     }
   }, [section, channels, activeChannel, selectChannel]);
+
+  // Move TV remote focus into the channel list once when entering Live TV
+  useEffect(() => {
+    if (!isAndroidTv || section !== 'live') return;
+    const timer = window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>('[data-tv-zone="channels"] .tv-focusable');
+      if (el) el.focus();
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [section, isAndroidTv]);
 
   const categoryMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -208,8 +233,41 @@ export function PlayerApp({
     [filteredChannels, liveList, activeChannel, selectChannel]
   );
 
-  // Android TV Remote Control Keyboard Handler (D-Pad Arrows, Enter, Channel +/-)
+  // Android TV Remote Control Handler & Real D-Pad Focus Management
   useEffect(() => {
+    const handleFocusIn = (e: FocusEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && el.classList.contains('tv-focusable')) {
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    };
+
+    const moveInContainer = (selector: string, current: HTMLElement, delta: number) => {
+      const container = current.closest(selector);
+      if (!container) return false;
+      const items = Array.from(container.querySelectorAll<HTMLElement>('.tv-focusable')).filter(
+        (el) => el.offsetParent !== null
+      );
+      const idx = items.indexOf(current);
+      if (idx < 0) return false;
+      const next = items[Math.max(0, Math.min(items.length - 1, idx + delta))];
+      if (next && next !== current) {
+        next.focus();
+        next.scrollIntoView({ block: 'nearest' });
+      }
+      return true;
+    };
+
+    const focusFirstIn = (selector: string) => {
+      const el = document.querySelector<HTMLElement>(`${selector} .tv-focusable`);
+      if (el && el.offsetParent !== null) {
+        el.focus();
+        el.scrollIntoView({ block: 'nearest' });
+        return true;
+      }
+      return false;
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
@@ -227,26 +285,89 @@ export function PlayerApp({
         return;
       }
 
-      if (section === 'live' && filteredChannels.length > 0) {
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          setFocusedIndex((prev) => Math.min(filteredChannels.length - 1, prev + 1));
-        } else if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          setFocusedIndex((prev) => Math.max(0, prev - 1));
-        } else if (e.key === 'Enter') {
-          const item = filteredChannels[focusedIndex];
-          if (item && document.activeElement?.tagName !== 'BUTTON') {
+      if (isVideoFullscreen) return;
+
+      // Smart D-Pad movement inside Categories & Channel List (RTL-aware)
+      if (section === 'live' && target) {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          const delta = e.key === 'ArrowDown' ? 1 : -1;
+          if (moveInContainer('[data-tv-zone="channels"]', target, delta)) {
             e.preventDefault();
-            selectChannel(item);
+            return;
+          }
+          if (moveInContainer('[data-tv-zone="categories"]', target, delta)) {
+            e.preventDefault();
+            return;
+          }
+        }
+        if (e.key === 'ArrowLeft') {
+          // RTL: Left moves from Categories -> Channels -> Video Player
+          if (target.closest('[data-tv-zone="categories"]')) {
+            if (focusFirstIn('[data-tv-zone="channels"]')) {
+              e.preventDefault();
+              return;
+            }
+          } else if (target.closest('[data-tv-zone="channels"]')) {
+            if (focusFirstIn('[data-tv-zone="player"]')) {
+              e.preventDefault();
+              return;
+            }
+          }
+        }
+        if (e.key === 'ArrowRight') {
+          // RTL: Right moves from Video Player -> Channels -> Categories
+          if (target.closest('[data-tv-zone="player"]')) {
+            if (focusFirstIn('[data-tv-zone="channels"]')) {
+              e.preventDefault();
+              return;
+            }
+          } else if (target.closest('[data-tv-zone="channels"]')) {
+            if (focusFirstIn('[data-tv-zone="categories"]')) {
+              e.preventDefault();
+              return;
+            }
           }
         }
       }
     };
 
+    const win = window as unknown as {
+      __rebinStepChannel?: (delta: number) => void;
+      __rebinHandleBack?: () => boolean;
+      __rebinExitFullscreen?: () => boolean;
+    };
+
+    win.__rebinStepChannel = (delta: number) => stepChannel(delta);
+    win.__rebinHandleBack = () => {
+      if (win.__rebinExitFullscreen?.()) return true;
+      if (showInstallModal) {
+        setShowInstallModal(false);
+        return true;
+      }
+      if (showRemotePad) {
+        setShowRemotePad(false);
+        return true;
+      }
+      if (searchQuery.trim()) {
+        setSearchQuery('');
+        return true;
+      }
+      if (section !== 'home') {
+        setSection('home');
+        return true;
+      }
+      return false;
+    };
+
+    document.addEventListener('focusin', handleFocusIn);
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [section, filteredChannels, focusedIndex, stepChannel, selectChannel]);
+    return () => {
+      document.removeEventListener('focusin', handleFocusIn);
+      window.removeEventListener('keydown', handleKeyDown);
+      delete win.__rebinStepChannel;
+      delete win.__rebinHandleBack;
+    };
+  }, [section, isVideoFullscreen, showInstallModal, showRemotePad, searchQuery, stepChannel]);
 
   const navItems: Array<{ id: PlayerSection; label: string }> = [
     { id: 'home', label: 'سەرەکی' },
@@ -306,16 +427,18 @@ export function PlayerApp({
           </nav>
 
           {/* Zone 3: 1 Primary Action (Share Website / Add to Home Screen) */}
-          <div className="flex items-center shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowInstallModal(true)}
-              className="px-4 py-2 rounded-xl bg-[#D4AF37] text-[#09090B] font-semibold text-xs sm:text-sm hover:bg-[#F5D061] transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 tv-focusable"
-            >
-              <Download className="w-4 h-4" />
-              <span>داگرتنی ئەپ</span>
-            </button>
-          </div>
+          {!isAndroidTv && (
+            <div className="flex items-center shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowInstallModal(true)}
+                className="px-4 py-2 rounded-xl bg-[#D4AF37] text-[#09090B] font-semibold text-xs sm:text-sm hover:bg-[#F5D061] transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 tv-focusable"
+              >
+                <Download className="w-4 h-4" />
+                <span>داگرتنی ئەپ</span>
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
@@ -602,7 +725,10 @@ export function PlayerApp({
         {(section === 'live' || (searchQuery.trim() && section === 'home')) && (
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Categories Sidebar */}
-            <aside className="lg:col-span-3 rounded-2xl bg-[#14151A] border border-white/10 p-3 space-y-1">
+            <aside
+              data-tv-zone="categories"
+              className="lg:col-span-2 rounded-2xl bg-[#14151A] border border-white/10 p-3 space-y-1 lg:max-h-[calc(100vh-10.5rem)] lg:overflow-y-auto"
+            >
               <div className="px-3 py-2 text-xs font-semibold text-[#A1A1AA]">پۆلەکان</div>
               <button
                 type="button"
@@ -671,7 +797,10 @@ export function PlayerApp({
             </aside>
 
             {/* Channel List */}
-            <div className="lg:col-span-4 rounded-2xl bg-[#14151A] border border-white/10 p-3 lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto space-y-1.5">
+            <div
+              data-tv-zone="channels"
+              className="lg:col-span-4 rounded-2xl bg-[#14151A] border border-white/10 p-3 lg:max-h-[calc(100vh-10.5rem)] lg:overflow-y-auto space-y-1.5"
+            >
               <div className="px-2 py-1.5 flex items-center justify-between text-xs text-[#A1A1AA]">
                 <span>لیستی کەناڵەکان</span>
                 <span className="font-mono-nums">{filteredChannels.length} کەناڵ</span>
@@ -703,9 +832,13 @@ export function PlayerApp({
                         type="button"
                         onClick={() => {
                           setFocusedIndex(idx);
-                          selectChannel(ch);
+                          if (isActive) {
+                            setFullscreenSignal((s) => s + 1);
+                          } else {
+                            selectChannel(ch);
+                          }
                         }}
-                        className="flex-1 min-w-0 flex items-center gap-3 text-right tv-focusable rounded-lg"
+                        className="flex-1 min-w-0 flex items-center gap-3 text-right tv-focusable rounded-lg py-0.5"
                       >
                         <span className="w-7 text-xs font-mono-nums text-[#D4AF37] shrink-0">
                           {String(ch.number).padStart(2, '0')}
@@ -745,7 +878,8 @@ export function PlayerApp({
 
             {/* Sticky Live Video Stage (stays visible while browsing channels) */}
             <div
-              className={`lg:col-span-5 order-first lg:order-none space-y-2.5 lg:space-y-4 ${
+              data-tv-zone="player"
+              className={`lg:col-span-6 order-first lg:order-none space-y-2.5 lg:space-y-4 ${
                 isVideoFullscreen
                   ? 'fixed inset-0 z-[120] p-0 m-0 bg-black'
                   : 'sticky top-[calc(env(safe-area-inset-top)+4rem)] lg:top-[calc(env(safe-area-inset-top)+5.25rem)] z-20 lg:z-10 bg-[#09090B] -mx-4 px-4 pt-2 pb-3 lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent border-b border-white/10 lg:border-b-0'
@@ -758,19 +892,33 @@ export function PlayerApp({
                 onPrevChannel={() => stepChannel(-1)}
                 onNextChannel={() => stepChannel(1)}
                 onFullscreenChange={setIsVideoFullscreen}
+                fullscreenSignal={fullscreenSignal}
               />
 
               {activeChannel && !isVideoFullscreen && (
                 <div className="rounded-xl lg:rounded-2xl bg-[#14151A] border border-white/10 px-3.5 py-2.5 lg:p-5 space-y-1.5 lg:space-y-2">
                   <div className="flex items-center justify-between gap-4">
-                    <h2 className="text-sm lg:text-lg font-bold text-[#F5F2EB] truncate">{activeChannel.name}</h2>
-                    <span className="text-xs font-mono-nums text-[#D4AF37] shrink-0">
-                      {activeChannel.quality}
-                    </span>
+                    <div className="min-w-0 flex items-center gap-2.5">
+                      <h2 className="text-sm lg:text-lg font-bold text-[#F5F2EB] truncate">{activeChannel.name}</h2>
+                      <span className="text-xs font-mono-nums text-[#D4AF37] shrink-0">
+                        {activeChannel.quality}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setFullscreenSignal((s) => s + 1)}
+                      className="hidden lg:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#D4AF37] text-[#09090B] font-bold text-xs hover:bg-[#F5D061] transition-colors whitespace-nowrap shrink-0 tv-focusable"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      <span>پڕشاشە</span>
+                    </button>
                   </div>
                   {activeChannel.description && (
                     <p className="hidden lg:block text-sm text-[#A1A1AA] leading-relaxed">{activeChannel.description}</p>
                   )}
+                  <p className="hidden lg:block text-[11px] text-[#71717A]">
+                    بۆ پڕشاشە: دووبارە OK لەسەر هەمان کەناڵ یان دوگمەی پڕشاشە دابگرە.
+                  </p>
                 </div>
               )}
             </div>
@@ -796,6 +944,7 @@ export function PlayerApp({
                     onPrevChannel={() => stepChannel(-1)}
                     onNextChannel={() => stepChannel(1)}
                     onFullscreenChange={setIsVideoFullscreen}
+                    fullscreenSignal={fullscreenSignal}
                   />
                 </div>
                 <div className="lg:col-span-4 rounded-2xl bg-[#14151A] border border-white/10 p-6 space-y-3">
