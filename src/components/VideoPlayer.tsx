@@ -80,7 +80,9 @@ export function VideoPlayer({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const volumeRef = useRef(0.85);
-  const isMutedRef = useRef(false);
+  const userMutedRef = useRef(false);
+  const userPausedRef = useRef(false);
+  const autoMutedRef = useRef(false);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -96,7 +98,7 @@ export function VideoPlayer({
   const [showOsd, setShowOsd] = useState(false);
 
   volumeRef.current = volume;
-  isMutedRef.current = isMuted;
+  autoMutedRef.current = autoMuted;
 
   const originalStreamUrl = channel?.stream_url?.trim() || '';
   const xtreamHlsCandidate = useMemo(() => toXtreamHlsUrl(originalStreamUrl), [originalStreamUrl]);
@@ -126,6 +128,12 @@ export function VideoPlayer({
     setForceNative(false);
     setDisableXtreamHls(false);
     setErrorMsg(null);
+    userPausedRef.current = false;
+    // Try playing each newly selected channel with sound unless user manually muted
+    if (!userMutedRef.current) {
+      setIsMuted(false);
+      setAutoMuted(false);
+    }
     if (channel) {
       setShowOsd(true);
       const t = window.setTimeout(() => setShowOsd(false), 3200);
@@ -154,24 +162,29 @@ export function VideoPlayer({
 
     const attemptPlay = () => {
       video.volume = volumeRef.current;
-      video.muted = isMutedRef.current;
+      video.muted = userMutedRef.current;
       void video
         .play()
         .then(() => {
           setIsPlaying(true);
           setAutoMuted(false);
+          setIsMuted(userMutedRef.current);
         })
         .catch(() => {
-          // Fallback to muted autoplay if browser blocks sound autoplay
-          video.muted = true;
-          setIsMuted(true);
-          setAutoMuted(true);
-          void video
-            .play()
-            .then(() => setIsPlaying(true))
-            .catch(() => {
-              setIsPlaying(false);
-            });
+          // Temporary muted autoplay only if browser strictly blocks sound;
+          // never mark userMutedRef so subsequent taps/channels restore sound automatically.
+          if (!userMutedRef.current) {
+            video.muted = true;
+            setAutoMuted(true);
+            void video
+              .play()
+              .then(() => setIsPlaying(true))
+              .catch(() => {
+                setIsPlaying(false);
+              });
+          } else {
+            setIsPlaying(false);
+          }
         });
     };
 
@@ -336,19 +349,96 @@ export function VideoPlayer({
   ]);
 
   useEffect(() => {
-    const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+    const video = videoRef.current;
+    if (!video) return;
+
+    const resumeAfterFullscreenExit = () => {
+      if (userPausedRef.current) return;
+      video.muted = userMutedRef.current;
+      setIsMuted(userMutedRef.current);
+      if (!userMutedRef.current) setAutoMuted(false);
+
+      const tryResume = () => {
+        if (!videoRef.current || userPausedRef.current) return;
+        if (videoRef.current.paused) {
+          void videoRef.current
+            .play()
+            .then(() => setIsPlaying(true))
+            .catch(() => {});
+        }
+      };
+
+      // iOS Safari often pauses the element slightly after webkitendfullscreen fires
+      tryResume();
+      window.setTimeout(tryResume, 150);
+      window.setTimeout(tryResume, 450);
     };
+
+    const onFsChange = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      if (!active) {
+        resumeAfterFullscreenExit();
+      }
+    };
+
+    const onWebkitBeginFs = () => {
+      setIsFullscreen(true);
+    };
+
+    const onWebkitEndFs = () => {
+      setIsFullscreen(false);
+      resumeAfterFullscreenExit();
+    };
+
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    video.addEventListener('webkitbeginfullscreen', onWebkitBeginFs);
+    video.addEventListener('webkitendfullscreen', onWebkitEndFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      video.removeEventListener('webkitbeginfullscreen', onWebkitBeginFs);
+      video.removeEventListener('webkitendfullscreen', onWebkitEndFs);
+    };
+  }, [channel?.id]);
+
+  // Automatically restore audio on the first user interaction if browser auto-muted initially
+  useEffect(() => {
+    const restoreAudioOnGesture = () => {
+      if (userMutedRef.current || !autoMutedRef.current) return;
+      const video = videoRef.current;
+      if (!video) return;
+      video.muted = false;
+      setIsMuted(false);
+      setAutoMuted(false);
+    };
+    window.addEventListener('pointerdown', restoreAudioOnGesture, { passive: true });
+    window.addEventListener('keydown', restoreAudioOnGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', restoreAudioOnGesture);
+      window.removeEventListener('keydown', restoreAudioOnGesture);
+    };
   }, []);
 
   const togglePlay = () => {
     const video = videoRef.current;
     if (!video) return;
+    // If browser auto-muted playback, tapping the video restores sound instead of pausing
+    if (!video.paused && autoMutedRef.current && !userMutedRef.current) {
+      video.muted = false;
+      setIsMuted(false);
+      setAutoMuted(false);
+      return;
+    }
     if (video.paused) {
+      userPausedRef.current = false;
+      if (!userMutedRef.current) {
+        video.muted = false;
+        setIsMuted(false);
+        setAutoMuted(false);
+      }
       void video.play().then(() => setIsPlaying(true)).catch(() => {});
     } else {
+      userPausedRef.current = true;
       video.pause();
       setIsPlaying(false);
     }
@@ -357,9 +447,12 @@ export function VideoPlayer({
   const toggleMute = () => {
     const video = videoRef.current;
     if (!video) return;
-    const nextMuted = !isMuted;
+    const currentlyMuted = userMutedRef.current || video.muted;
+    const nextMuted = !currentlyMuted;
+    userMutedRef.current = nextMuted;
     video.muted = nextMuted;
     setIsMuted(nextMuted);
+    setAutoMuted(false);
   };
 
   const handleVolumeChange = (nextVal: number) => {
@@ -367,9 +460,11 @@ export function VideoPlayer({
     setVolume(nextVal);
     if (video) {
       video.volume = nextVal;
-      if (nextVal > 0 && isMuted) {
+      if (nextVal > 0 && (userMutedRef.current || isMuted || autoMuted)) {
+        userMutedRef.current = false;
         video.muted = false;
         setIsMuted(false);
+        setAutoMuted(false);
       }
     }
   };
@@ -491,12 +586,13 @@ export function VideoPlayer({
       )}
 
       {/* Unmute Prompt if Autoplay Required Muting */}
-      {!isLoading && !errorMsg && isPlaying && autoMuted && isMuted && (
+      {!isLoading && !errorMsg && isPlaying && autoMuted && !isMuted && (
         <button
           type="button"
           onClick={() => {
             const v = videoRef.current;
             if (v) {
+              userMutedRef.current = false;
               v.muted = false;
               setIsMuted(false);
               setAutoMuted(false);
