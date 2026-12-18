@@ -26,6 +26,48 @@ interface VideoPlayerProps {
   compact?: boolean;
 }
 
+function toXtreamHlsUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const p = parsed.pathname;
+    if (p.toLowerCase().endsWith('.m3u8')) return null;
+
+    const liveMatch = p.match(/^\/live\/([^/]+)\/([^/]+)\/(\d+)(?:\.ts)?$/i);
+    if (liveMatch) {
+      const [, user, pass, id] = liveMatch;
+      parsed.pathname = `/live/${user}/${pass}/${id}.m3u8`;
+      return parsed.href;
+    }
+
+    const rootMatch = p.match(/^\/([^/]+)\/([^/]+)\/(\d+)(?:\.ts)?$/i);
+    if (rootMatch) {
+      const [, first, pass, id] = rootMatch;
+      const lowerFirst = first.toLowerCase();
+      if (lowerFirst !== 'movie' && lowerFirst !== 'series' && lowerFirst !== 'timeshift' && lowerFirst !== 'live') {
+        parsed.pathname = `/live/${first}/${pass}/${id}.m3u8`;
+        return parsed.href;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isLikelyImageUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    if (/\.(jpe?g|png|webp|gif|svg|bmp|ico)$/.test(path)) return true;
+    if (host.includes('yt3.googleusercontent.com') || host.includes('lh3.googleusercontent.com')) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function VideoPlayer({
   channel,
   isFavorite,
@@ -49,13 +91,18 @@ export function VideoPlayer({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [useProxy, setUseProxy] = useState(false);
   const [forceNative, setForceNative] = useState(false);
+  const [disableXtreamHls, setDisableXtreamHls] = useState(false);
   const [reloadSeed, setReloadSeed] = useState(0);
   const [showOsd, setShowOsd] = useState(false);
 
   volumeRef.current = volume;
   isMutedRef.current = isMuted;
 
-  const rawStreamUrl = channel?.stream_url?.trim() || '';
+  const originalStreamUrl = channel?.stream_url?.trim() || '';
+  const xtreamHlsCandidate = useMemo(() => toXtreamHlsUrl(originalStreamUrl), [originalStreamUrl]);
+  const rawStreamUrl = !disableXtreamHls && xtreamHlsCandidate ? xtreamHlsCandidate : originalStreamUrl;
+  const isImageLink = useMemo(() => isLikelyImageUrl(originalStreamUrl), [originalStreamUrl]);
+
   const needsMixedContentProxy = useMemo(() => {
     if (!rawStreamUrl || typeof window === 'undefined') return false;
     return (
@@ -77,6 +124,7 @@ export function VideoPlayer({
   useEffect(() => {
     setUseProxy(false);
     setForceNative(false);
+    setDisableXtreamHls(false);
     setErrorMsg(null);
     if (channel) {
       setShowOsd(true);
@@ -92,6 +140,13 @@ export function VideoPlayer({
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
+    }
+
+    if (isImageLink) {
+      setIsLoading(false);
+      setIsPlaying(false);
+      setErrorMsg('ئەم لینکەی دانراوە وێنەیە (لۆگۆ) نەک لینکی پەخشی ڤیدیۆ. تکایە لینکی .m3u8 لە پانێڵی ئەدمین دابنێ.');
+      return;
     }
 
     setIsLoading(true);
@@ -185,6 +240,10 @@ export function VideoPlayer({
             setUseProxy(true);
             return;
           }
+          if (!disableXtreamHls && xtreamHlsCandidate && statusCode === 404) {
+            setDisableXtreamHls(true);
+            return;
+          }
           if (statusCode !== 404 && statusCode !== 400 && statusCode !== 401 && statusCode !== 403 && networkRetryAttempts < 1) {
             networkRetryAttempts += 1;
             hls.startLoad();
@@ -210,7 +269,11 @@ export function VideoPlayer({
           return;
         }
 
-        // Manifest parsing error or unsupported stream -> try native video element once
+        // Manifest parsing error or unsupported stream -> try fallback once
+        if (!disableXtreamHls && xtreamHlsCandidate && statusCode !== 404) {
+          setDisableXtreamHls(true);
+          return;
+        }
         if (!forceNative && statusCode !== 404) {
           setForceNative(true);
           return;
@@ -238,10 +301,14 @@ export function VideoPlayer({
         setUseProxy(true);
         return;
       }
+      if (!disableXtreamHls && xtreamHlsCandidate) {
+        setDisableXtreamHls(true);
+        return;
+      }
       setIsLoading(false);
       setErrorMsg(
         needsMixedContentProxy
-          ? 'کەناڵی HTTP لەسەر ماڵپەڕی HTTPS پێویستی بە پرۆکسی سێرڤەرە. ئەگەر هەموو لینکەکانی HTTP کارناکەن، دڵنیابە GitHub Syncـت کردووە.'
+          ? 'ئەم کەناڵەی HTTP لە سەرچاوەکەوە لەکارکەوتووە یان پێویستی بە پرۆکسی سێرڤەرە.'
           : 'ئەم فۆرماتە یان بەستەرە لە وێبگەڕدا کارناکات.'
       );
     };
@@ -254,7 +321,19 @@ export function VideoPlayer({
       video.removeAttribute('src');
       video.load();
     };
-  }, [channel?.id, channel?.stream_type, rawStreamUrl, resolvedUrl, effectiveProxy, needsMixedContentProxy, forceNative, reloadSeed]);
+  }, [
+    channel?.id,
+    channel?.stream_type,
+    rawStreamUrl,
+    resolvedUrl,
+    effectiveProxy,
+    needsMixedContentProxy,
+    forceNative,
+    disableXtreamHls,
+    xtreamHlsCandidate,
+    isImageLink,
+    reloadSeed,
+  ]);
 
   useEffect(() => {
     const onFsChange = () => {

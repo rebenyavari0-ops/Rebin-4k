@@ -964,7 +964,11 @@ async function startServer(): Promise<void> {
       method: req.method,
       rangeHeader,
       onClose: (listener) => {
-        req.on('close', listener);
+        res.on('close', () => {
+          if (!res.writableEnded) {
+            listener();
+          }
+        });
       },
       res,
     });

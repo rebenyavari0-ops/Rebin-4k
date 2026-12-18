@@ -16,7 +16,11 @@ export default async function handler(req: VercelNodeRequest, res: ServerRespons
     method: req.method,
     rangeHeader,
     onClose: (listener) => {
-      req.on('close', listener);
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          listener();
+        }
+      });
     },
     res,
   });
