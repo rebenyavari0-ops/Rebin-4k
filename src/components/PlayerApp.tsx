@@ -115,9 +115,6 @@ export function PlayerApp({
     (channel: Channel) => {
       setActiveChannel(channel);
       onWatchChannel(channel);
-      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
       setRecentIds((prev) => {
         const next = [channel.id, ...prev.filter((id) => id !== channel.id)].slice(0, 18);
         localStorage.setItem(RECENT_KEY, JSON.stringify(next));
@@ -673,7 +670,7 @@ export function PlayerApp({
             </aside>
 
             {/* Channel List */}
-            <div className="lg:col-span-4 rounded-2xl bg-[#14151A] border border-white/10 p-3 max-h-[600px] overflow-y-auto space-y-1.5">
+            <div className="lg:col-span-4 rounded-2xl bg-[#14151A] border border-white/10 p-3 lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto space-y-1.5">
               <div className="px-2 py-1.5 flex items-center justify-between text-xs text-[#A1A1AA]">
                 <span>لیستی کەناڵەکان</span>
                 <span className="font-mono-nums">{filteredChannels.length} کەناڵ</span>
@@ -745,8 +742,8 @@ export function PlayerApp({
               )}
             </div>
 
-            {/* Video Stage */}
-            <div className="lg:col-span-5 order-first lg:order-none space-y-4">
+            {/* Sticky Live Video Stage (stays visible while browsing channels) */}
+            <div className="lg:col-span-5 order-first lg:order-none sticky top-[calc(env(safe-area-inset-top)+4rem)] lg:top-[calc(env(safe-area-inset-top)+5.25rem)] z-20 lg:z-10 bg-[#09090B]/95 backdrop-blur-md -mx-4 px-4 pt-2 pb-3 lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent lg:backdrop-blur-none border-b border-white/10 lg:border-b-0 space-y-2.5 lg:space-y-4">
               <VideoPlayer
                 channel={activeChannel}
                 isFavorite={activeChannel ? favorites.includes(activeChannel.id) : false}
@@ -756,15 +753,15 @@ export function PlayerApp({
               />
 
               {activeChannel && (
-                <div className="rounded-2xl bg-[#14151A] border border-white/10 p-5 space-y-2">
+                <div className="rounded-xl lg:rounded-2xl bg-[#14151A] border border-white/10 px-3.5 py-2.5 lg:p-5 space-y-1.5 lg:space-y-2">
                   <div className="flex items-center justify-between gap-4">
-                    <h2 className="text-lg font-bold text-[#F5F2EB] truncate">{activeChannel.name}</h2>
+                    <h2 className="text-sm lg:text-lg font-bold text-[#F5F2EB] truncate">{activeChannel.name}</h2>
                     <span className="text-xs font-mono-nums text-[#D4AF37] shrink-0">
                       {activeChannel.quality}
                     </span>
                   </div>
                   {activeChannel.description && (
-                    <p className="text-sm text-[#A1A1AA] leading-relaxed">{activeChannel.description}</p>
+                    <p className="hidden lg:block text-sm text-[#A1A1AA] leading-relaxed">{activeChannel.description}</p>
                   )}
                 </div>
               )}
@@ -777,7 +774,7 @@ export function PlayerApp({
           <section className="space-y-6">
             {activeChannel && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                <div className="lg:col-span-8">
+                <div className="lg:col-span-8 sticky top-[calc(env(safe-area-inset-top)+4rem)] lg:top-[calc(env(safe-area-inset-top)+5.25rem)] z-20 lg:z-10 bg-[#09090B]/95 backdrop-blur-md -mx-4 px-4 pt-2 pb-3 lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent lg:backdrop-blur-none border-b border-white/10 lg:border-b-0">
                   <VideoPlayer
                     channel={activeChannel}
                     isFavorite={favorites.includes(activeChannel.id)}
