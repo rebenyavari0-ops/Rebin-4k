@@ -232,12 +232,12 @@ public class MainActivity extends Activity {
                 webView.reload();
                 return true;
             }
-            if (code == KeyEvent.KEYCODE_CHANNEL_UP || code == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
-                webView.evaluateJavascript("window.__rebinStepChannel && window.__rebinStepChannel(-1);", null);
+            if (code == KeyEvent.KEYCODE_CHANNEL_UP || code == KeyEvent.KEYCODE_MEDIA_NEXT) {
+                webView.evaluateJavascript("window.__rebinStepChannel && window.__rebinStepChannel(1);", null);
                 return true;
             }
-            if (code == KeyEvent.KEYCODE_CHANNEL_DOWN || code == KeyEvent.KEYCODE_MEDIA_NEXT) {
-                webView.evaluateJavascript("window.__rebinStepChannel && window.__rebinStepChannel(1);", null);
+            if (code == KeyEvent.KEYCODE_CHANNEL_DOWN || code == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+                webView.evaluateJavascript("window.__rebinStepChannel && window.__rebinStepChannel(-1);", null);
                 return true;
             }
             if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE

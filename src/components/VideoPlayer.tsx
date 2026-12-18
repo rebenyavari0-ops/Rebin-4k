@@ -10,7 +10,6 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
-  Star,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -19,8 +18,8 @@ import { ChannelLogo } from './ChannelLogo.tsx';
 
 interface VideoPlayerProps {
   channel: Channel | null;
-  isFavorite: boolean;
-  onToggleFavorite: (channelId: string) => void;
+  isFavorite?: boolean;
+  onToggleFavorite?: (channelId: string) => void;
   onPrevChannel?: () => void;
   onNextChannel?: () => void;
   onFullscreenChange?: (isFullscreen: boolean) => void;
@@ -234,6 +233,11 @@ export function VideoPlayer({
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
+        capLevelToPlayerSize: false,
+        abrEwmaDefaultEstimate: 5000000,
+        abrBandWidthFactor: 0.95,
+        abrBandWidthUpFactor: 0.7,
+        maxBufferLength: 30,
         backBufferLength: 30,
         manifestLoadingTimeOut: 15000,
         levelLoadingTimeOut: 15000,
@@ -243,7 +247,22 @@ export function VideoPlayer({
       hls.loadSource(resolvedUrl);
       hls.attachMedia(video);
 
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+        if (data.levels && data.levels.length > 1) {
+          let bestIdx = 0;
+          for (let i = 1; i < data.levels.length; i += 1) {
+            const cur = data.levels[i];
+            const best = data.levels[bestIdx];
+            if (
+              (cur.height || 0) > (best.height || 0) ||
+              ((cur.height || 0) === (best.height || 0) && (cur.bitrate || 0) > (best.bitrate || 0))
+            ) {
+              bestIdx = i;
+            }
+          }
+          hls.startLevel = bestIdx;
+          hls.nextLevel = bestIdx;
+        }
         setIsLoading(false);
         attemptPlay();
       });
@@ -611,6 +630,7 @@ export function VideoPlayer({
       <video
         ref={videoRef}
         playsInline
+        preload="auto"
         onClick={togglePlay}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
@@ -646,15 +666,6 @@ export function VideoPlayer({
             </h3>
           </div>
         </div>
-
-        <button
-          type="button"
-          onClick={() => onToggleFavorite(channel.id)}
-          className="pointer-events-auto min-h-[44px] min-w-[44px] rounded-xl bg-black/75 backdrop-blur-md border border-white/15 flex items-center justify-center text-[#F5F2EB] hover:border-[#D4AF37] transition-colors tv-focusable"
-          aria-label={isFavorite ? 'لابردن لە پەسەندکراوەکان' : 'زیادکردن بۆ پەسەندکراوەکان'}
-        >
-          <Star className={`w-5 h-5 ${isFavorite ? 'fill-[#D4AF37] text-[#D4AF37]' : 'text-[#A1A1AA]'}`} />
-        </button>
       </div>
 
       {/* Loading Indicator */}

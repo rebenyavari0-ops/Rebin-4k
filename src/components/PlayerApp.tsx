@@ -221,12 +221,13 @@ export function PlayerApp({
         );
       }
       return true;
-    });
+    }).sort((a, b) => a.number - b.number || a.name.localeCompare(b.name));
   }, [channels, section, selectedCategoryId, searchQuery, favorites, recentIds, categoryMap]);
 
   const stepChannel = useCallback(
     (delta: number) => {
-      const pool = filteredChannels.length > 0 ? filteredChannels : liveList;
+      const source = filteredChannels.length > 0 ? filteredChannels : liveList;
+      const pool = [...source].sort((a, b) => a.number - b.number || a.name.localeCompare(b.name));
       if (pool.length === 0) return;
       const idx = activeChannel ? pool.findIndex((c) => c.id === activeChannel.id) : -1;
       const nextIndex = idx < 0 ? 0 : (idx + delta + pool.length) % pool.length;
@@ -279,12 +280,12 @@ export function PlayerApp({
 
       if (e.key === 'PageUp' || e.key === '+') {
         e.preventDefault();
-        stepChannel(-1);
+        stepChannel(1);
         return;
       }
       if (e.key === 'PageDown' || e.key === '-') {
         e.preventDefault();
-        stepChannel(1);
+        stepChannel(-1);
         return;
       }
 
@@ -1085,19 +1086,6 @@ export function PlayerApp({
                             </span>
                           </div>
                         </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => toggleFavorite(ch.id)}
-                        className="min-h-[40px] min-w-[40px] rounded-lg flex items-center justify-center hover:bg-white/10 shrink-0 tv-focusable"
-                        aria-label="پەسەندکردن"
-                      >
-                        <Star
-                          className={`w-4 h-4 ${
-                            isFav ? 'fill-[#D4AF37] text-[#D4AF37]' : 'text-[#71717A]'
-                          }`}
-                        />
                       </button>
                     </div>
                   );
