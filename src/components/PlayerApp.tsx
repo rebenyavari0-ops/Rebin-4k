@@ -66,6 +66,7 @@ export function PlayerApp({
   const [refreshing, setRefreshing] = useState(false);
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
+  const [isVideoFullscreen, setIsVideoFullscreen] = useState(false);
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<{
     prompt: () => Promise<void>;
     userChoice: Promise<{ outcome: string }>;
@@ -743,16 +744,23 @@ export function PlayerApp({
             </div>
 
             {/* Sticky Live Video Stage (stays visible while browsing channels) */}
-            <div className="lg:col-span-5 order-first lg:order-none sticky top-[calc(env(safe-area-inset-top)+4rem)] lg:top-[calc(env(safe-area-inset-top)+5.25rem)] z-20 lg:z-10 bg-[#09090B]/95 backdrop-blur-md -mx-4 px-4 pt-2 pb-3 lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent lg:backdrop-blur-none border-b border-white/10 lg:border-b-0 space-y-2.5 lg:space-y-4">
+            <div
+              className={`lg:col-span-5 order-first lg:order-none space-y-2.5 lg:space-y-4 ${
+                isVideoFullscreen
+                  ? 'fixed inset-0 z-[120] p-0 m-0 bg-black'
+                  : 'sticky top-[calc(env(safe-area-inset-top)+4rem)] lg:top-[calc(env(safe-area-inset-top)+5.25rem)] z-20 lg:z-10 bg-[#09090B] -mx-4 px-4 pt-2 pb-3 lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent border-b border-white/10 lg:border-b-0'
+              }`}
+            >
               <VideoPlayer
                 channel={activeChannel}
                 isFavorite={activeChannel ? favorites.includes(activeChannel.id) : false}
                 onToggleFavorite={toggleFavorite}
                 onPrevChannel={() => stepChannel(-1)}
                 onNextChannel={() => stepChannel(1)}
+                onFullscreenChange={setIsVideoFullscreen}
               />
 
-              {activeChannel && (
+              {activeChannel && !isVideoFullscreen && (
                 <div className="rounded-xl lg:rounded-2xl bg-[#14151A] border border-white/10 px-3.5 py-2.5 lg:p-5 space-y-1.5 lg:space-y-2">
                   <div className="flex items-center justify-between gap-4">
                     <h2 className="text-sm lg:text-lg font-bold text-[#F5F2EB] truncate">{activeChannel.name}</h2>
@@ -774,13 +782,20 @@ export function PlayerApp({
           <section className="space-y-6">
             {activeChannel && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                <div className="lg:col-span-8 sticky top-[calc(env(safe-area-inset-top)+4rem)] lg:top-[calc(env(safe-area-inset-top)+5.25rem)] z-20 lg:z-10 bg-[#09090B]/95 backdrop-blur-md -mx-4 px-4 pt-2 pb-3 lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent lg:backdrop-blur-none border-b border-white/10 lg:border-b-0">
+                <div
+                  className={`lg:col-span-8 ${
+                    isVideoFullscreen
+                      ? 'fixed inset-0 z-[120] p-0 m-0 bg-black'
+                      : 'sticky top-[calc(env(safe-area-inset-top)+4rem)] lg:top-[calc(env(safe-area-inset-top)+5.25rem)] z-20 lg:z-10 bg-[#09090B] -mx-4 px-4 pt-2 pb-3 lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent border-b border-white/10 lg:border-b-0'
+                  }`}
+                >
                   <VideoPlayer
                     channel={activeChannel}
                     isFavorite={favorites.includes(activeChannel.id)}
                     onToggleFavorite={toggleFavorite}
                     onPrevChannel={() => stepChannel(-1)}
                     onNextChannel={() => stepChannel(1)}
+                    onFullscreenChange={setIsVideoFullscreen}
                   />
                 </div>
                 <div className="lg:col-span-4 rounded-2xl bg-[#14151A] border border-white/10 p-6 space-y-3">

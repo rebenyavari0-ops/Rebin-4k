@@ -23,6 +23,7 @@ interface VideoPlayerProps {
   onToggleFavorite: (channelId: string) => void;
   onPrevChannel?: () => void;
   onNextChannel?: () => void;
+  onFullscreenChange?: (isFullscreen: boolean) => void;
   compact?: boolean;
 }
 
@@ -74,6 +75,7 @@ export function VideoPlayer({
   onToggleFavorite,
   onPrevChannel,
   onNextChannel,
+  onFullscreenChange,
   compact = false,
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -89,6 +91,7 @@ export function VideoPlayer({
   const [autoMuted, setAutoMuted] = useState(false);
   const [volume, setVolume] = useState(0.85);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [cssFullscreen, setCssFullscreen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [useProxy, setUseProxy] = useState(false);
@@ -469,25 +472,55 @@ export function VideoPlayer({
     }
   };
 
+  // Lock body scroll and notify parent while custom fullscreen is active
+  useEffect(() => {
+    onFullscreenChange?.(cssFullscreen);
+    if (!cssFullscreen) return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCssFullscreen(false);
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [cssFullscreen, onFullscreenChange]);
+
   const toggleFullscreen = () => {
     const el = containerRef.current;
-    const video = videoRef.current as
-      | (HTMLVideoElement & {
-          webkitEnterFullscreen?: () => void;
-          webkitExitFullscreen?: () => void;
-        })
-      | null;
     if (!el) return;
-    if (!document.fullscreenElement) {
-      if (el.requestFullscreen) {
-        void el.requestFullscreen().catch(() => {
-          video?.webkitEnterFullscreen?.();
-        });
-      } else {
-        video?.webkitEnterFullscreen?.();
-      }
-    } else {
+
+    // Exit custom fullscreen cleanly without touching <video> playback state
+    if (cssFullscreen) {
+      setCssFullscreen(false);
+      setIsFullscreen(false);
+      return;
+    }
+
+    // Exit native fullscreen
+    if (document.fullscreenElement) {
       void document.exitFullscreen?.().catch(() => {});
+      return;
+    }
+
+    // Use native container fullscreen on Android/Desktop; use seamless CSS fullscreen on iPhone/iPad Safari
+    // so the <video> never enters AVPlayerViewController and never pauses when exiting fullscreen.
+    if (document.fullscreenEnabled && typeof el.requestFullscreen === 'function') {
+      void el.requestFullscreen().catch(() => {
+        setCssFullscreen(true);
+        setIsFullscreen(true);
+      });
+    } else {
+      setCssFullscreen(true);
+      setIsFullscreen(true);
     }
   };
 
@@ -515,7 +548,11 @@ export function VideoPlayer({
   return (
     <div
       ref={containerRef}
-      className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-[#D4AF37]/25 shadow-2xl group"
+      className={`overflow-hidden bg-black group ${
+        cssFullscreen
+          ? 'fixed inset-0 z-[120] w-screen h-[100dvh] rounded-none border-0'
+          : 'relative w-full aspect-video rounded-2xl border border-[#D4AF37]/25 shadow-2xl'
+      }`}
     >
       <video
         ref={videoRef}
@@ -529,7 +566,11 @@ export function VideoPlayer({
       {/* OSD Channel Banner on Switch */}
       <div
         className={`pointer-events-none absolute top-4 right-4 left-4 flex items-center justify-between transition-opacity duration-300 ${
-          showOsd ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          cssFullscreen
+            ? 'pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]'
+            : ''
+        } ${
+          showOsd || cssFullscreen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
         }`}
       >
         <div className="flex items-center gap-3 bg-black/75 backdrop-blur-md border border-[#D4AF37]/30 rounded-xl px-4 py-2.5">
@@ -598,7 +639,11 @@ export function VideoPlayer({
               setAutoMuted(false);
             }
           }}
-          className="absolute bottom-16 left-4 px-3.5 py-2 rounded-xl bg-[#D4AF37] text-[#09090B] font-bold text-xs flex items-center gap-2 shadow-xl hover:bg-[#F5D061] transition-colors"
+          className={`absolute px-3.5 py-2 rounded-xl bg-[#D4AF37] text-[#09090B] font-bold text-xs flex items-center gap-2 shadow-xl hover:bg-[#F5D061] transition-colors ${
+            cssFullscreen
+              ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-[calc(1rem+env(safe-area-inset-left))]'
+              : 'bottom-16 left-4'
+          }`}
         >
           <VolumeX className="w-4 h-4" />
           <span>کردنەوەی دەنگ</span>
@@ -640,7 +685,13 @@ export function VideoPlayer({
       )}
 
       {/* Bottom Luxury Scrim Controls */}
-      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent pt-10 pb-3 px-4 flex items-center justify-between gap-3 transition-opacity duration-200">
+      <div
+        className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent pt-10 flex items-center justify-between gap-3 transition-opacity duration-200 ${
+          cssFullscreen
+            ? 'pb-[calc(0.75rem+env(safe-area-inset-bottom))] pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))]'
+            : 'pb-3 px-4'
+        }`}
+      >
         <div className="flex items-center gap-2">
           <button
             type="button"
