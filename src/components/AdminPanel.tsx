@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   BarChart3,
   Check,
   Copy,
@@ -34,6 +36,7 @@ import {
   deleteCategoryFromFirestore,
   deleteChannelFromFirestore,
   ensureDefaultCategoriesInFirestore,
+  reorderChannelInFirestore,
   saveCategoryToFirestore,
   saveChannelToFirestore,
   subscribeAdminCategories,
@@ -105,6 +108,7 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
   const [chActive, setChActive] = useState(true);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [savingChannel, setSavingChannel] = useState(false);
+  const [reorderingChannelId, setReorderingChannelId] = useState<string | null>(null);
   const [channelFormError, setChannelFormError] = useState<string | null>(null);
 
   // Category Form
@@ -408,6 +412,23 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
       showToast(`کەناڵی «${ch.name}» سڕایەوە و لە Rebin 4K لابرا.`);
     } catch (err) {
       showToast(formatKurdishError(err, 'نەتوانرا کەناڵەکە بسڕدرێتەوە.'));
+    }
+  };
+
+  const handleMoveChannel = async (index: number, delta: number) => {
+    if (!isAuthorizedAdmin || reorderingChannelId) return;
+    const targetIndex = index + delta;
+    const current = channels[index];
+    if (!current || targetIndex < 0 || targetIndex >= channels.length) return;
+
+    setReorderingChannelId(current.id);
+    try {
+      await reorderChannelInFirestore(channels, index, targetIndex);
+      showToast(`ڕیزبەندی «${current.name}» گۆڕدرا بۆ #${targetIndex + 1} و ڕاستەوخۆ هاوکاتکرا.`);
+    } catch (err) {
+      showToast(formatKurdishError(err, 'نەتوانرا ڕیزبەندی کەناڵەکان بگۆڕدرێت.'));
+    } finally {
+      setReorderingChannelId(null);
     }
   };
 
@@ -914,7 +935,7 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {channels.map((ch) => (
+                {channels.map((ch, idx) => (
                   <div
                     key={ch.id}
                     className="rounded-2xl bg-[#14151A] border border-white/10 p-4 flex flex-col justify-between gap-4"
@@ -941,10 +962,32 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
                       </div>
                     </div>
 
-                    <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-2">
-                      <span className="text-xs font-mono-nums text-[#A1A1AA]">
-                        بینەر ئێستا: {stats.byChannel[ch.id] || 0}
-                      </span>
+                    <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={idx === 0 || reorderingChannelId !== null}
+                          onClick={() => void handleMoveChannel(idx, -1)}
+                          className="min-h-[40px] min-w-[40px] rounded-xl bg-white/5 hover:bg-[#D4AF37]/20 border border-white/10 hover:border-[#D4AF37]/50 text-[#F5D061] flex items-center justify-center disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                          title="بردنە سەرەوە"
+                          aria-label={`بردنە سەرەوەی ${ch.name}`}
+                        >
+                          <ArrowUp className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === channels.length - 1 || reorderingChannelId !== null}
+                          onClick={() => void handleMoveChannel(idx, 1)}
+                          className="min-h-[40px] min-w-[40px] rounded-xl bg-white/5 hover:bg-[#D4AF37]/20 border border-white/10 hover:border-[#D4AF37]/50 text-[#F5D061] flex items-center justify-center disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                          title="بردنە خوارەوە"
+                          aria-label={`بردنە خوارەوەی ${ch.name}`}
+                        >
+                          <ArrowDown className="w-4 h-4" />
+                        </button>
+                        <span className="text-[11px] font-mono-nums text-[#A1A1AA] mr-1">
+                          بینەر: {stats.byChannel[ch.id] || 0}
+                        </span>
+                      </div>
                       <div className="flex items-center gap-2">
                         <button
                           type="button"

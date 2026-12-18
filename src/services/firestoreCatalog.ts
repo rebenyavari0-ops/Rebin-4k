@@ -418,6 +418,49 @@ export async function deleteChannelFromFirestore(channelId: string): Promise<voi
   }
 }
 
+export async function reorderChannelInFirestore(
+  orderedChannels: Channel[],
+  fromIndex: number,
+  toIndex: number
+): Promise<void> {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= orderedChannels.length ||
+    toIndex >= orderedChannels.length ||
+    fromIndex === toIndex
+  ) {
+    return;
+  }
+
+  const nextList = [...orderedChannels];
+  const [moved] = nextList.splice(fromIndex, 1);
+  if (!moved) return;
+  nextList.splice(toIndex, 0, moved);
+
+  const updates = nextList
+    .map((ch, idx) => ({ id: ch.id, prevNumber: ch.number, nextNumber: Math.min(99999, idx + 1) }))
+    .filter((item) => SAFE_ID_REGEX.test(item.id) && item.prevNumber !== item.nextNumber);
+
+  if (updates.length === 0) return;
+
+  try {
+    for (let i = 0; i < updates.length; i += 400) {
+      const chunk = updates.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        batch.update(doc(db, 'channels', item.id), {
+          number: item.nextNumber,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'channels');
+  }
+}
+
 export async function bulkImportChannelsToFirestore(
   items: Array<{
     name: string;
