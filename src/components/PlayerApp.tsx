@@ -150,15 +150,18 @@ export function PlayerApp({
     }
   }, [section, channels, activeChannel, selectChannel]);
 
-  // Move TV remote focus into the channel list once when entering Live TV
+  // Move TV remote focus to the best entry control once when switching sections on Android TV
   useEffect(() => {
-    if (!isAndroidTv || section !== 'live') return;
+    if (!isAndroidTv) return;
     const timer = window.setTimeout(() => {
-      const el = document.querySelector<HTMLElement>('[data-tv-zone="channels"] .tv-focusable');
-      if (el) el.focus();
+      if (section === 'live') {
+        document.querySelector<HTMLElement>('[data-tv-zone="channels"] .tv-focusable')?.focus();
+      } else if (section === 'home' && !searchQuery.trim()) {
+        document.querySelector<HTMLElement>('[data-tv-zone="home-cards"] .tv-focusable')?.focus();
+      }
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [section, isAndroidTv]);
+  }, [section, isAndroidTv, searchQuery]);
 
   const categoryMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -287,7 +290,38 @@ export function PlayerApp({
 
       if (isVideoFullscreen) return;
 
-      // Smart D-Pad movement inside Categories & Channel List (RTL-aware)
+      // Smart D-Pad movement across Home cards, Bottom dock, Categories, Channels & Player (RTL-aware)
+      if (target) {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          // RTL: ArrowLeft goes forward in DOM order (right -> left), ArrowRight goes backward
+          const domDelta = e.key === 'ArrowLeft' ? 1 : -1;
+          if (moveInContainer('[data-tv-zone="home-cards"]', target, domDelta)) {
+            e.preventDefault();
+            return;
+          }
+          if (moveInContainer('[data-tv-zone="bottom-nav"]', target, domDelta)) {
+            e.preventDefault();
+            return;
+          }
+        }
+        if (e.key === 'ArrowDown' && target.closest('[data-tv-zone="home-cards"]')) {
+          if (focusFirstIn('[data-tv-zone="bottom-nav"]')) {
+            e.preventDefault();
+            return;
+          }
+        }
+        if (e.key === 'ArrowUp' && target.closest('[data-tv-zone="bottom-nav"]')) {
+          if (section === 'home' && focusFirstIn('[data-tv-zone="home-cards"]')) {
+            e.preventDefault();
+            return;
+          }
+          if (section === 'live' && focusFirstIn('[data-tv-zone="channels"]')) {
+            e.preventDefault();
+            return;
+          }
+        }
+      }
+
       if (section === 'live' && target) {
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           const delta = e.key === 'ArrowDown' ? 1 : -1;
@@ -385,10 +419,18 @@ export function PlayerApp({
   };
 
   return (
-    <div className="min-h-screen bg-[#09090B] text-[#F5F2EB] flex flex-col">
-      {/* Top Bar Contract: 3 Clean Zones */}
-      <header className="sticky top-0 z-30 bg-[#09090B] border-b border-white/10 pt-[env(safe-area-inset-top)]">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-8">
+    <div
+      className={`bg-[#09090B] text-[#F5F2EB] flex flex-col ${
+        isAndroidTv ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
+      }`}
+    >
+      {/* Top Bar Contract: Sleek single bar on Android TV, 3 Clean Zones on Web/Mobile */}
+      <header className="sticky top-0 z-30 bg-[#09090B] border-b border-white/10 pt-[env(safe-area-inset-top)] shrink-0">
+        <div
+          className={`max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3 sm:gap-8 ${
+            isAndroidTv ? 'h-12' : 'h-16'
+          }`}
+        >
           {/* Zone 1: Brand Wordmark */}
           <button
             type="button"
@@ -398,52 +440,98 @@ export function PlayerApp({
             <img
               src={BRAND_ASSETS.logo}
               alt="Rebin 4K"
-              className="h-9 sm:h-10 aspect-video rounded-lg object-cover border border-white/15"
+              className={`aspect-video rounded-lg object-cover border border-white/15 ${
+                isAndroidTv ? 'h-7' : 'h-9 sm:h-10'
+              }`}
             />
-            <span className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#F5D061]">
+            <span
+              className={`font-display font-bold tracking-tight text-[#F5D061] ${
+                isAndroidTv ? 'text-base' : 'text-lg sm:text-xl'
+              }`}
+            >
               Rebin 4K
             </span>
           </button>
 
-          {/* Zone 2: Primary TV Navigation Links */}
-          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium">
-            {navItems.map((item) => {
-              const active = section === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setSection(item.id)}
-                  className={`py-2 border-b-2 transition-colors whitespace-nowrap shrink-0 tv-focusable ${
-                    active
-                      ? 'border-[#D4AF37] text-[#F5D061]'
-                      : 'border-transparent text-[#A1A1AA] hover:text-[#F5F2EB]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Zone 3: 1 Primary Action (Share Website / Add to Home Screen) */}
-          {!isAndroidTv && (
-            <div className="flex items-center shrink-0">
+          {/* Compact Search + Refresh inside header on Android TV (saves vertical height on 16:9 TV) */}
+          {isAndroidTv ? (
+            <div className="flex items-center gap-2.5 flex-1 max-w-md mr-auto">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-[#A1A1AA] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="گەڕان بۆ کەناڵ..."
+                  className="w-full rounded-xl bg-[#14151A] border border-white/10 pr-8 pl-8 py-1.5 text-xs text-[#F5F2EB] placeholder:text-[#71717A] focus:border-[#D4AF37] focus:outline-none tv-focusable"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute left-2 top-1/2 -translate-y-1/2 text-[#A1A1AA] hover:text-white"
+                    aria-label="سڕینەوەی گەڕان"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
-                onClick={() => setShowInstallModal(true)}
-                className="px-4 py-2 rounded-xl bg-[#D4AF37] text-[#09090B] font-semibold text-xs sm:text-sm hover:bg-[#F5D061] transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 tv-focusable"
+                onClick={() => {
+                  setRefreshing(true);
+                  void onRefreshChannels().finally(() => {
+                    window.setTimeout(() => setRefreshing(false), 500);
+                  });
+                }}
+                className="h-8 w-8 rounded-xl bg-[#14151A] border border-white/15 hover:border-[#D4AF37] flex items-center justify-center shrink-0 tv-focusable"
+                aria-label="نوێکردنەوە"
               >
-                <Download className="w-4 h-4" />
-                <span>داگرتنی ئەپ</span>
+                <RefreshCw className={`w-3.5 h-3.5 text-[#D4AF37] ${refreshing ? 'animate-spin' : ''}`} />
               </button>
             </div>
+          ) : (
+            <>
+              {/* Zone 2: Primary TV Navigation Links (Desktop Web) */}
+              <nav className="hidden lg:flex items-center gap-6 text-sm font-medium">
+                {navItems.map((item) => {
+                  const active = section === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setSection(item.id)}
+                      className={`py-2 border-b-2 transition-colors whitespace-nowrap shrink-0 tv-focusable ${
+                        active
+                          ? 'border-[#D4AF37] text-[#F5D061]'
+                          : 'border-transparent text-[#A1A1AA] hover:text-[#F5F2EB]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              {/* Zone 3: 1 Primary Action (Share Website / Add to Home Screen) */}
+              <div className="flex items-center shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowInstallModal(true)}
+                  className="px-4 py-2 rounded-xl bg-[#D4AF37] text-[#09090B] font-semibold text-xs sm:text-sm hover:bg-[#F5D061] transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 tv-focusable"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>داگرتنی ئەپ</span>
+                </button>
+              </div>
+            </>
           )}
         </div>
       </header>
 
-      {/* Workspace Search & TV Remote Toolbar */}
-      <div className="border-b border-white/5 bg-[#0D0E12]">
+      {/* Workspace Search & TV Remote Toolbar (Web & Mobile only — TV uses compact header bar) */}
+      {!isAndroidTv && (
+        <div className="border-b border-white/5 bg-[#0D0E12]">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="relative flex-1 min-w-[220px] max-w-md">
             <Search className="w-4 h-4 text-[#A1A1AA] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -503,11 +591,138 @@ export function PlayerApp({
           </div>
         </div>
       </div>
+      )}
 
       {/* Main TV & Mobile Viewport */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10 space-y-8">
+      <main
+        className={`flex-1 max-w-[1440px] w-full mx-auto ${
+          isAndroidTv
+            ? 'min-h-0 px-4 py-3 flex flex-col gap-3 overflow-hidden'
+            : 'px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10 space-y-8'
+        }`}
+      >
         {/* TV LAUNCHER HOME VIEW: Sleek Black & Gold 3-Portal Experience */}
-        {section === 'home' && !searchQuery.trim() && (
+        {section === 'home' && !searchQuery.trim() && isAndroidTv && (
+          <div className="flex-1 min-h-0 flex flex-col gap-3">
+            {/* Full-Bleed Panoramic Kurdistan Hero Banner (exact photo style, crisp text, zero clipping) */}
+            <section className="relative flex-1 min-h-[140px] rounded-2xl overflow-hidden border border-[#D4AF37]/30 bg-[#14151A]">
+              <img
+                src={BRAND_ASSETS.heroCinema}
+                alt="Rebin 4K"
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-l from-[#09090B]/92 via-[#09090B]/55 to-transparent" />
+              <div className="absolute inset-0 px-6 py-4 flex flex-col justify-center gap-2 max-w-xl">
+                <span className="text-[11px] font-semibold text-[#F5D061]">
+                  Rebin 4K · پەخشی ڕاستەوخۆی کوردی و جیهانی
+                </span>
+                <h1 className="text-2xl sm:text-3xl font-bold leading-snug text-[#F5F2EB]">
+                  هەموو کەناڵ و فیلم و زنجیرەکان بە کوالێتی <span className="text-[#D4AF37]">4K</span>
+                </h1>
+                <div className="flex items-center gap-4 text-xs text-[#E4E4E7] pt-1 font-mono-nums">
+                  <span>
+                    <strong className="text-[#F5D061]">{liveList.length}</strong> پەخشی ڕاستەوخۆ
+                  </span>
+                  <span aria-hidden="true" className="text-white/25">·</span>
+                  <span>
+                    <strong className="text-[#F5D061]">{movieList.length}</strong> فیلم
+                  </span>
+                  <span aria-hidden="true" className="text-white/25">·</span>
+                  <span>
+                    <strong className="text-[#F5D061]">{seriesList.length}</strong> زنجیرە
+                  </span>
+                </div>
+              </div>
+            </section>
+
+            {/* 3 Side-by-Side Gold Portal Cards fitted cleanly above the Bottom Dock */}
+            <section data-tv-zone="home-cards" className="grid grid-cols-3 gap-3.5 h-[168px] shrink-0">
+              <button
+                type="button"
+                onClick={() => setSection('live')}
+                className="group relative h-full rounded-2xl overflow-hidden border border-[#D4AF37]/35 bg-[#14151A] text-right transition-transform tv-focusable"
+              >
+                <img
+                  src={BRAND_ASSETS.posterSports}
+                  alt="پەخشی ڕاستەوخۆ"
+                  className="w-full h-full object-cover opacity-60"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/55 to-black/15" />
+                <div className="absolute inset-0 p-4 flex flex-col justify-between">
+                  <div className="w-10 h-10 rounded-xl bg-[#D4AF37] text-[#09090B] flex items-center justify-center shadow-lg">
+                    <Radio className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-mono-nums text-[#F5D061]">
+                      {liveList.length} کەناڵ
+                    </div>
+                    <h2 className="text-lg font-bold text-[#F5F2EB] leading-tight">پەخشی ڕاستەوخۆ</h2>
+                    <p className="text-[11px] text-[#D4D4D8] truncate mt-0.5">
+                      کەناڵە کوردی و وەرزشی و جیهانییەکان
+                    </p>
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSection('movies')}
+                className="group relative h-full rounded-2xl overflow-hidden border border-[#D4AF37]/35 bg-[#14151A] text-right transition-transform tv-focusable"
+              >
+                <img
+                  src={BRAND_ASSETS.posterAction}
+                  alt="فیلمەکان"
+                  className="w-full h-full object-cover opacity-60"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/55 to-black/15" />
+                <div className="absolute inset-0 p-4 flex flex-col justify-between">
+                  <div className="w-10 h-10 rounded-xl bg-[#D4AF37] text-[#09090B] flex items-center justify-center shadow-lg">
+                    <Film className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-mono-nums text-[#F5D061]">
+                      {movieList.length} فیلم
+                    </div>
+                    <h2 className="text-lg font-bold text-[#F5F2EB] leading-tight">فیلمەکان</h2>
+                    <p className="text-[11px] text-[#D4D4D8] truncate mt-0.5">
+                      نوێترین فیلمە سینەماییەکان
+                    </p>
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSection('series')}
+                className="group relative h-full rounded-2xl overflow-hidden border border-[#D4AF37]/35 bg-[#14151A] text-right transition-transform tv-focusable"
+              >
+                <img
+                  src={BRAND_ASSETS.posterDrama}
+                  alt="زنجیرەکان"
+                  className="w-full h-full object-cover opacity-60"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/55 to-black/15" />
+                <div className="absolute inset-0 p-4 flex flex-col justify-between">
+                  <div className="w-10 h-10 rounded-xl bg-[#D4AF37] text-[#09090B] flex items-center justify-center shadow-lg">
+                    <Clapperboard className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-mono-nums text-[#F5D061]">
+                      {seriesList.length} زنجیرە
+                    </div>
+                    <h2 className="text-lg font-bold text-[#F5F2EB] leading-tight">زنجیرەکان</h2>
+                    <p className="text-[11px] text-[#D4D4D8] truncate mt-0.5">
+                      زنجیرە و درامە هەڵبژێردراوەکان
+                    </p>
+                  </div>
+                </div>
+              </button>
+            </section>
+          </div>
+        )}
+
+        {/* MOBILE & DESKTOP WEB HOME VIEW (unchanged) */}
+        {section === 'home' && !searchQuery.trim() && !isAndroidTv && (
           <>
             {/* Compact Luxury TV Welcome Banner */}
             <section className="relative rounded-2xl overflow-hidden border border-[#D4AF37]/30 bg-[#14151A]">
@@ -721,13 +936,23 @@ export function PlayerApp({
           </>
         )}
 
-        {/* LIVE TV IBO-STYLE 3-COLUMN TV WORKSPACE */}
+        {/* LIVE TV IBO-STYLE 3-COLUMN TV WORKSPACE (works at 960x540 TV too!) */}
         {(section === 'live' || (searchQuery.trim() && section === 'home')) && (
-          <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <section
+            className={
+              isAndroidTv
+                ? 'grid grid-cols-12 gap-3 flex-1 min-h-0 items-stretch overflow-hidden'
+                : 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start'
+            }
+          >
             {/* Categories Sidebar */}
             <aside
               data-tv-zone="categories"
-              className="lg:col-span-2 rounded-2xl bg-[#14151A] border border-white/10 p-3 space-y-1 lg:max-h-[calc(100vh-10.5rem)] lg:overflow-y-auto"
+              className={`rounded-2xl bg-[#14151A] border border-white/10 space-y-1 overflow-y-auto ${
+                isAndroidTv
+                  ? 'col-span-2 p-2 h-full min-h-0'
+                  : 'lg:col-span-2 p-3 lg:max-h-[calc(100vh-10.5rem)]'
+              }`}
             >
               <div className="px-3 py-2 text-xs font-semibold text-[#A1A1AA]">پۆلەکان</div>
               <button
@@ -799,7 +1024,11 @@ export function PlayerApp({
             {/* Channel List */}
             <div
               data-tv-zone="channels"
-              className="lg:col-span-4 rounded-2xl bg-[#14151A] border border-white/10 p-3 lg:max-h-[calc(100vh-10.5rem)] lg:overflow-y-auto space-y-1.5"
+              className={`rounded-2xl bg-[#14151A] border border-white/10 space-y-1.5 overflow-y-auto ${
+                isAndroidTv
+                  ? 'col-span-4 p-2.5 h-full min-h-0'
+                  : 'lg:col-span-4 p-3 lg:max-h-[calc(100vh-10.5rem)]'
+              }`}
             >
               <div className="px-2 py-1.5 flex items-center justify-between text-xs text-[#A1A1AA]">
                 <span>لیستی کەناڵەکان</span>
@@ -879,11 +1108,13 @@ export function PlayerApp({
             {/* Sticky Live Video Stage (stays visible while browsing channels) */}
             <div
               data-tv-zone="player"
-              className={`lg:col-span-6 order-first lg:order-none space-y-2.5 lg:space-y-4 ${
+              className={
                 isVideoFullscreen
                   ? 'fixed inset-0 z-[120] p-0 m-0 bg-black'
-                  : 'sticky top-[calc(env(safe-area-inset-top)+4rem)] lg:top-[calc(env(safe-area-inset-top)+5.25rem)] z-20 lg:z-10 bg-[#09090B] -mx-4 px-4 pt-2 pb-3 lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent border-b border-white/10 lg:border-b-0'
-              }`}
+                  : isAndroidTv
+                  ? 'col-span-6 h-full min-h-0 flex flex-col gap-2.5'
+                  : 'lg:col-span-6 order-first lg:order-none space-y-2.5 lg:space-y-4 sticky top-[calc(env(safe-area-inset-top)+4rem)] lg:top-[calc(env(safe-area-inset-top)+5.25rem)] z-20 lg:z-10 bg-[#09090B] -mx-4 px-4 pt-2 pb-3 lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent border-b border-white/10 lg:border-b-0'
+              }
             >
               <VideoPlayer
                 channel={activeChannel}
@@ -896,7 +1127,7 @@ export function PlayerApp({
               />
 
               {activeChannel && !isVideoFullscreen && (
-                <div className="rounded-xl lg:rounded-2xl bg-[#14151A] border border-white/10 px-3.5 py-2.5 lg:p-5 space-y-1.5 lg:space-y-2">
+                <div className="rounded-xl lg:rounded-2xl bg-[#14151A] border border-white/10 px-3.5 py-2.5 lg:p-5 space-y-1.5 lg:space-y-2 shrink-0">
                   <div className="flex items-center justify-between gap-4">
                     <div className="min-w-0 flex items-center gap-2.5">
                       <h2 className="text-sm lg:text-lg font-bold text-[#F5F2EB] truncate">{activeChannel.name}</h2>
@@ -907,7 +1138,9 @@ export function PlayerApp({
                     <button
                       type="button"
                       onClick={() => setFullscreenSignal((s) => s + 1)}
-                      className="hidden lg:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#D4AF37] text-[#09090B] font-bold text-xs hover:bg-[#F5D061] transition-colors whitespace-nowrap shrink-0 tv-focusable"
+                      className={`${
+                        isAndroidTv ? 'inline-flex' : 'hidden lg:inline-flex'
+                      } items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#D4AF37] text-[#09090B] font-bold text-xs hover:bg-[#F5D061] transition-colors whitespace-nowrap shrink-0 tv-focusable`}
                     >
                       <Maximize2 className="w-3.5 h-3.5" />
                       <span>پڕشاشە</span>
@@ -916,7 +1149,7 @@ export function PlayerApp({
                   {activeChannel.description && (
                     <p className="hidden lg:block text-sm text-[#A1A1AA] leading-relaxed">{activeChannel.description}</p>
                   )}
-                  <p className="hidden lg:block text-[11px] text-[#71717A]">
+                  <p className={`${isAndroidTv ? 'block' : 'hidden lg:block'} text-[11px] text-[#71717A]`}>
                     بۆ پڕشاشە: دووبارە OK لەسەر هەمان کەناڵ یان دوگمەی پڕشاشە دابگرە.
                   </p>
                 </div>
@@ -927,15 +1160,25 @@ export function PlayerApp({
 
         {/* MOVIES / SERIES / FAVORITES GRID */}
         {(section === 'movies' || section === 'series' || section === 'favorites') && (
-          <section className="space-y-6">
+          <section
+            className={`space-y-6 ${
+              isAndroidTv ? 'flex-1 min-h-0 overflow-y-auto pl-1 pb-2' : ''
+            }`}
+          >
             {activeChannel && (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div
+                className={`grid gap-6 items-start ${
+                  isAndroidTv ? 'grid-cols-12' : 'grid-cols-1 lg:grid-cols-12'
+                }`}
+              >
                 <div
-                  className={`lg:col-span-8 ${
+                  className={
                     isVideoFullscreen
                       ? 'fixed inset-0 z-[120] p-0 m-0 bg-black'
-                      : 'sticky top-[calc(env(safe-area-inset-top)+4rem)] lg:top-[calc(env(safe-area-inset-top)+5.25rem)] z-20 lg:z-10 bg-[#09090B] -mx-4 px-4 pt-2 pb-3 lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent border-b border-white/10 lg:border-b-0'
-                  }`}
+                      : isAndroidTv
+                      ? 'col-span-8'
+                      : 'lg:col-span-8 sticky top-[calc(env(safe-area-inset-top)+4rem)] lg:top-[calc(env(safe-area-inset-top)+5.25rem)] z-20 lg:z-10 bg-[#09090B] -mx-4 px-4 pt-2 pb-3 lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent border-b border-white/10 lg:border-b-0'
+                  }
                 >
                   <VideoPlayer
                     channel={activeChannel}
@@ -947,7 +1190,11 @@ export function PlayerApp({
                     fullscreenSignal={fullscreenSignal}
                   />
                 </div>
-                <div className="lg:col-span-4 rounded-2xl bg-[#14151A] border border-white/10 p-6 space-y-3">
+                <div
+                  className={`${
+                    isAndroidTv ? 'col-span-4 p-4' : 'lg:col-span-4 p-6'
+                  } rounded-2xl bg-[#14151A] border border-white/10 space-y-3`}
+                >
                   <div className="text-xs text-[#D4AF37] font-mono-nums">
                     {activeChannel.quality} · {categoryMap.get(activeChannel.category_id) || 'فیلم و زنجیرە'}
                   </div>
@@ -1033,9 +1280,16 @@ export function PlayerApp({
         )}
       </main>
 
-      {/* Mobile Bottom Navigation Bar */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#09090B]/95 backdrop-blur-md border-t border-white/10 pb-[env(safe-area-inset-bottom)]">
-        <div className="grid grid-cols-5 h-14 items-center">
+      {/* Bottom Navigation Dock (Exact mobile design — sits cleanly in flex flow on Android TV so it NEVER overlaps cards!) */}
+      <nav
+        data-tv-zone="bottom-nav"
+        className={`${
+          isAndroidTv
+            ? 'relative shrink-0 bg-[#09090B] border-t border-white/10'
+            : 'lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#09090B]/95 backdrop-blur-md border-t border-white/10 pb-[env(safe-area-inset-bottom)]'
+        }`}
+      >
+        <div className={`grid grid-cols-5 items-center ${isAndroidTv ? 'h-14 max-w-3xl mx-auto' : 'h-14'}`}>
           {[
             { id: 'home' as const, label: 'سەرەکی', icon: Home },
             { id: 'live' as const, label: 'ڕاستەوخۆ', icon: Radio },
@@ -1050,11 +1304,11 @@ export function PlayerApp({
                 key={item.id}
                 type="button"
                 onClick={() => setSection(item.id)}
-                className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
-                  active ? 'text-[#D4AF37]' : 'text-[#A1A1AA]'
-                }`}
+                className={`h-full flex flex-col items-center justify-center gap-0.5 font-medium transition-colors rounded-xl tv-focusable ${
+                  isAndroidTv ? 'text-xs' : 'text-[10px]'
+                } ${active ? 'text-[#D4AF37]' : 'text-[#A1A1AA]'}`}
               >
-                <Icon className="w-4 h-4" />
+                <Icon className={isAndroidTv ? 'w-5 h-5' : 'w-4 h-4'} />
                 <span>{item.label}</span>
               </button>
             );

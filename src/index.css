@@ -49,6 +49,12 @@ html.tv-mode .tv-focusable:focus {
   background-color: rgba(212, 175, 55, 0.14);
 }
 
+html.tv-mode,
+html.tv-mode body {
+  overflow: hidden;
+  height: 100dvh;
+}
+
 html.tv-mode ::-webkit-scrollbar {
   width: 0px;
   height: 0px;
