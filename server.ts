@@ -38,6 +38,7 @@ import {
   verifyAdminToken,
   verifyFirebaseAdminIdToken,
 } from './server/security.ts';
+import { handleStreamProxyRequest } from './server/streamProxy.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads', 'logos');
@@ -955,101 +956,18 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // SSRF-safe HTTP/HTTPS Stream Proxy (solves mixed-content HTTP streams & CORS for HLS)
+  // SSRF-safe HTTP/HTTPS Stream Proxy (solves mixed-content HTTP streams, extensionless HLS & CORS)
   app.get('/api/stream-proxy', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
-    try {
-      const fetched = await safeFetchPublic(rawUrl, {
-        headers: {
-          'User-Agent': 'Rebin4K-Player/1.0',
-          ...(req.headers.range ? { Range: String(req.headers.range) } : {}),
-        },
-        timeoutMs: 15000,
-      });
-      if (!fetched) {
-        res.status(400).send('Invalid stream URL');
-        return;
-      }
-
-      const { response: upstream, finalUrl: safeUrl } = fetched;
-      if (!upstream.ok && upstream.status !== 206) {
-        res.status(upstream.status).send('Upstream error');
-        return;
-      }
-
-      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
-      const isM3u8 =
-        safeUrl.pathname.toLowerCase().endsWith('.m3u8') ||
-        contentType.toLowerCase().includes('mpegurl') ||
-        contentType.toLowerCase().includes('m3u8');
-
-      if (isM3u8) {
-        const playlistText = await upstream.text();
-        const baseForRelative = safeUrl.href;
-        const rewritten = playlistText
-          .split(/\r?\n/)
-          .map((line) => {
-            const trimmed = line.trim();
-            if (!trimmed) return line;
-            if (trimmed.startsWith('#')) {
-              return trimmed.replace(/URI="([^"]+)"/g, (_match, uri: string) => {
-                try {
-                  const abs = new URL(uri, baseForRelative).href;
-                  return `URI="/api/stream-proxy?url=${encodeURIComponent(abs)}"`;
-                } catch {
-                  return `URI="${uri}"`;
-                }
-              });
-            }
-            try {
-              const abs = new URL(trimmed, baseForRelative).href;
-              return `/api/stream-proxy?url=${encodeURIComponent(abs)}`;
-            } catch {
-              return line;
-            }
-          })
-          .join('\n');
-
-        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-        res.setHeader('Cache-Control', 'no-cache');
-        res.send(rewritten);
-        return;
-      }
-
-      res.status(upstream.status);
-      res.setHeader('Content-Type', contentType);
-      const contentLength = upstream.headers.get('content-length');
-      if (contentLength) res.setHeader('Content-Length', contentLength);
-      const acceptRanges = upstream.headers.get('accept-ranges');
-      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
-      const contentRange = upstream.headers.get('content-range');
-      if (contentRange) res.setHeader('Content-Range', contentRange);
-
-      if (!upstream.body) {
-        res.end();
-        return;
-      }
-
-      const reader = upstream.body.getReader();
-      const pump = async () => {
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (res.writableEnded) break;
-            res.write(Buffer.from(value));
-          }
-          res.end();
-        } catch {
-          if (!res.writableEnded) res.end();
-        }
-      };
-      void pump();
-    } catch {
-      if (!res.headersSent) {
-        res.status(502).send('Stream proxy error');
-      }
-    }
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+    await handleStreamProxyRequest(rawUrl, {
+      method: req.method,
+      rangeHeader,
+      onClose: (listener) => {
+        req.on('close', listener);
+      },
+      res,
+    });
   });
 
   // Vite dev middleware or static production assets

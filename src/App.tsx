@@ -113,9 +113,12 @@ export default function App() {
     )}`;
 
     let reconnectTimer: number | null = null;
+    let wsOpened = false;
+    let failedAttempts = 0;
 
     const connectWs = () => {
       if (cancelled) return;
+      if (!wsOpened && failedAttempts >= 2) return;
       if (reconnectTimer) {
         window.clearTimeout(reconnectTimer);
         reconnectTimer = null;
@@ -123,14 +126,24 @@ export default function App() {
       const ws = new WebSocket(wsUrl);
       playerWsRef.current = ws;
 
+      ws.onopen = () => {
+        wsOpened = true;
+        failedAttempts = 0;
+      };
+
       ws.onclose = () => {
         if (cancelled) return;
+        if (!wsOpened) {
+          failedAttempts += 1;
+          if (failedAttempts >= 2) return;
+        }
         reconnectTimer = window.setTimeout(connectWs, 3500);
       };
     };
 
     const handleWakeOrOnline = () => {
       if (cancelled) return;
+      if (!wsOpened && failedAttempts >= 2) return;
       if (document.visibilityState === 'visible') {
         const currentWs = playerWsRef.current;
         if (!currentWs || (currentWs.readyState !== WebSocket.OPEN && currentWs.readyState !== WebSocket.CONNECTING)) {

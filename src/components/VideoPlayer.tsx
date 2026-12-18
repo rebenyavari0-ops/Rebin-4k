@@ -37,6 +37,8 @@ export function VideoPlayer({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const volumeRef = useRef(0.85);
+  const isMutedRef = useRef(false);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -46,24 +48,35 @@ export function VideoPlayer({
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [useProxy, setUseProxy] = useState(false);
+  const [forceNative, setForceNative] = useState(false);
   const [reloadSeed, setReloadSeed] = useState(0);
   const [showOsd, setShowOsd] = useState(false);
 
-  const resolvedUrl = useMemo(() => {
-    if (!channel?.stream_url) return '';
-    const raw = channel.stream_url.trim();
-    const needsMixedContentProxy =
-      typeof window !== 'undefined' &&
+  volumeRef.current = volume;
+  isMutedRef.current = isMuted;
+
+  const rawStreamUrl = channel?.stream_url?.trim() || '';
+  const needsMixedContentProxy = useMemo(() => {
+    if (!rawStreamUrl || typeof window === 'undefined') return false;
+    return (
       window.location.protocol === 'https:' &&
-      raw.startsWith('http://');
-    if (useProxy || needsMixedContentProxy) {
-      return `/api/stream-proxy?url=${encodeURIComponent(raw)}`;
+      rawStreamUrl.toLowerCase().startsWith('http://')
+    );
+  }, [rawStreamUrl]);
+
+  const effectiveProxy = useProxy || needsMixedContentProxy;
+
+  const resolvedUrl = useMemo(() => {
+    if (!rawStreamUrl) return '';
+    if (effectiveProxy) {
+      return `/api/stream-proxy?url=${encodeURIComponent(rawStreamUrl)}`;
     }
-    return raw;
-  }, [channel?.stream_url, useProxy]);
+    return rawStreamUrl;
+  }, [rawStreamUrl, effectiveProxy]);
 
   useEffect(() => {
     setUseProxy(false);
+    setForceNative(false);
     setErrorMsg(null);
     if (channel) {
       setShowOsd(true);
@@ -85,8 +98,8 @@ export function VideoPlayer({
     setErrorMsg(null);
 
     const attemptPlay = () => {
-      video.volume = volume;
-      video.muted = isMuted;
+      video.volume = volumeRef.current;
+      video.muted = isMutedRef.current;
       void video
         .play()
         .then(() => {
@@ -107,16 +120,51 @@ export function VideoPlayer({
         });
     };
 
-    const isHlsSource =
-      resolvedUrl.toLowerCase().includes('.m3u8') ||
-      channel.stream_url.toLowerCase().includes('.m3u8') ||
-      channel.stream_type === 'live';
+    let pathnameLower = '';
+    try {
+      pathnameLower = new URL(rawStreamUrl).pathname.toLowerCase();
+    } catch {
+      pathnameLower = rawStreamUrl.toLowerCase();
+    }
 
-    if (isHlsSource && Hls.isSupported()) {
+    const isDirectVideoExt = /\.(mp4|webm|ogg|ogv|mov|m4v)$/.test(pathnameLower);
+    const hasM3u8Indicator =
+      pathnameLower.endsWith('.m3u8') ||
+      pathnameLower.endsWith('.m3u') ||
+      rawStreamUrl.toLowerCase().includes('m3u8') ||
+      rawStreamUrl.toLowerCase().includes('output=hls') ||
+      rawStreamUrl.toLowerCase().includes('type=m3u8');
+
+    const shouldUseHlsJs =
+      !forceNative &&
+      !isDirectVideoExt &&
+      (hasM3u8Indicator || channel.stream_type === 'live') &&
+      Hls.isSupported();
+
+    const buildErrorMessage = (statusCode?: number): string => {
+      if (effectiveProxy && statusCode === 404) {
+        return 'پرۆکسی پەخش لەسەر سێرڤەر هێشتا چالاک نەکراوە. تکایە لە AI Studio دوگمەی GitHub Sync دابگرە تا لینکەکانی HTTP و کەناڵە داخراوەکان کاربکەن.';
+      }
+      if (statusCode === 403 || statusCode === 401) {
+        return 'سێرڤەری ئەم کەناڵە ڕێگە بە پەخش لە وێبگەڕ نادات (کۆدی ' + statusCode + ').';
+      }
+      if (statusCode && statusCode >= 400) {
+        return 'ئەم کەناڵە لە سەرچاوەکەوە لەکارکەوتووە یان لینکەکە بەسەرچووە (کۆدی ' + statusCode + ').';
+      }
+      return 'کێشە لە پەخشی ئەم کەناڵەدا هەیە. دەتوانیت هەوڵبدەیتەوە یان دۆخی پرۆکسی تاقی بکەیتەوە.';
+    };
+
+    if (shouldUseHlsJs) {
+      let mediaRecoveryAttempts = 0;
+      let networkRetryAttempts = 0;
+
       const hls = new Hls({
         enableWorker: true,
-        lowLatencyMode: true,
+        lowLatencyMode: false,
         backBufferLength: 30,
+        manifestLoadingTimeOut: 15000,
+        levelLoadingTimeOut: 15000,
+        fragLoadingTimeOut: 20000,
       });
       hlsRef.current = hls;
       hls.loadSource(resolvedUrl);
@@ -128,14 +176,48 @@ export function VideoPlayer({
       });
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
-          if (!useProxy && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+        if (!data.fatal) return;
+
+        const statusCode = data.response?.code;
+
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          if (!effectiveProxy) {
             setUseProxy(true);
             return;
           }
+          if (statusCode !== 404 && statusCode !== 400 && statusCode !== 401 && statusCode !== 403 && networkRetryAttempts < 1) {
+            networkRetryAttempts += 1;
+            hls.startLoad();
+            return;
+          }
           setIsLoading(false);
-          setErrorMsg('کێشە لە پەخشی ئەم کەناڵەدا هەیە. دەتوانیت هەوڵبدەیتەوە یان پرۆکسی چالاک بکەیت.');
+          setErrorMsg(buildErrorMessage(statusCode));
+          return;
         }
+
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          if (mediaRecoveryAttempts < 1) {
+            mediaRecoveryAttempts += 1;
+            hls.recoverMediaError();
+            return;
+          }
+          if (!hasM3u8Indicator && !forceNative) {
+            setForceNative(true);
+            return;
+          }
+          setIsLoading(false);
+          setErrorMsg('فۆرمات یان کۆدێکی دەنگ/وێنەی ئەم کەناڵە لەم وێبگەڕەدا پشتگیری ناکرێت.');
+          return;
+        }
+
+        // Manifest parsing error or unsupported stream -> try native video element once
+        if (!forceNative && statusCode !== 404) {
+          setForceNative(true);
+          return;
+        }
+
+        setIsLoading(false);
+        setErrorMsg(buildErrorMessage(statusCode));
       });
 
       return () => {
@@ -144,7 +226,7 @@ export function VideoPlayer({
       };
     }
 
-    // Native HLS (Safari/iOS) or direct MP4/WebM
+    // Native HLS (Safari/iOS) or direct MP4/WebM/OGG/MOV
     video.src = resolvedUrl;
 
     const handleCanPlay = () => {
@@ -152,12 +234,16 @@ export function VideoPlayer({
       attemptPlay();
     };
     const handleError = () => {
-      if (!useProxy) {
+      if (!effectiveProxy) {
         setUseProxy(true);
         return;
       }
       setIsLoading(false);
-      setErrorMsg('ئەم فۆرماتە یان بەستەرە لە وێبگەڕدا کارناکات.');
+      setErrorMsg(
+        needsMixedContentProxy
+          ? 'کەناڵی HTTP لەسەر ماڵپەڕی HTTPS پێویستی بە پرۆکسی سێرڤەرە. ئەگەر هەموو لینکەکانی HTTP کارناکەن، دڵنیابە GitHub Syncـت کردووە.'
+          : 'ئەم فۆرماتە یان بەستەرە لە وێبگەڕدا کارناکات.'
+      );
     };
 
     video.addEventListener('canplay', handleCanPlay);
@@ -168,7 +254,7 @@ export function VideoPlayer({
       video.removeAttribute('src');
       video.load();
     };
-  }, [channel?.id, resolvedUrl, reloadSeed]);
+  }, [channel?.id, channel?.stream_type, rawStreamUrl, resolvedUrl, effectiveProxy, needsMixedContentProxy, forceNative, reloadSeed]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -353,6 +439,7 @@ export function VideoPlayer({
               type="button"
               onClick={() => {
                 setErrorMsg(null);
+                setForceNative(false);
                 setReloadSeed((s) => s + 1);
               }}
               className="px-4 py-2.5 rounded-xl bg-[#D4AF37] text-[#09090B] font-semibold text-sm flex items-center gap-2 hover:bg-[#F5D061] transition-colors tv-focusable"
@@ -360,14 +447,19 @@ export function VideoPlayer({
               <RefreshCw className="w-4 h-4" />
               <span>هەوڵدانەوە</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setUseProxy((p) => !p)}
-              className="px-4 py-2.5 rounded-xl bg-[#18181B] border border-white/15 text-[#F5F2EB] text-sm flex items-center gap-2 hover:border-[#D4AF37] transition-colors tv-focusable"
-            >
-              <ShieldCheck className="w-4 h-4 text-[#D4AF37]" />
-              <span>{useProxy ? 'پەخشی ڕاستەوخۆ' : 'بەکارهێنانی پرۆکسی سێرڤەر'}</span>
-            </button>
+            {!needsMixedContentProxy && (
+              <button
+                type="button"
+                onClick={() => {
+                  setForceNative(false);
+                  setUseProxy((p) => !p);
+                }}
+                className="px-4 py-2.5 rounded-xl bg-[#18181B] border border-white/15 text-[#F5F2EB] text-sm flex items-center gap-2 hover:border-[#D4AF37] transition-colors tv-focusable"
+              >
+                <ShieldCheck className="w-4 h-4 text-[#D4AF37]" />
+                <span>{useProxy ? 'پەخشی ڕاستەوخۆ' : 'بەکارهێنانی پرۆکسی سێرڤەر'}</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -435,16 +527,24 @@ export function VideoPlayer({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setUseProxy((p) => !p)}
+            disabled={needsMixedContentProxy}
+            onClick={() => {
+              setForceNative(false);
+              setUseProxy((p) => !p);
+            }}
             className={`hidden md:flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 tv-focusable ${
-              useProxy
+              effectiveProxy
                 ? 'bg-[#D4AF37]/20 border-[#D4AF37]/50 text-[#F5D061]'
                 : 'bg-white/10 border-white/10 text-[#E4E4E7] hover:bg-white/20'
-            }`}
-            title="گۆڕینی دۆخی پەخشی HTTP/HTTPS"
+            } ${needsMixedContentProxy ? 'opacity-80 cursor-default' : ''}`}
+            title={
+              needsMixedContentProxy
+                ? 'لینکەکانی HTTP لەسەر HTTPS بە خۆکاری بە پرۆکسی کاردەکەن'
+                : 'گۆڕینی دۆخی پەخشی HTTP/HTTPS'
+            }
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>{useProxy ? 'پرۆکسی چالاکە' : 'پەخشی خێرا'}</span>
+            <span>{effectiveProxy ? 'پرۆکسی چالاکە' : 'پەخشی خێرا'}</span>
           </button>
 
           <button
