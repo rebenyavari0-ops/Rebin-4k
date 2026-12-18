@@ -315,7 +315,7 @@ export function PlayerApp({
               className="px-4 py-2 rounded-xl bg-[#D4AF37] text-[#09090B] font-semibold text-xs sm:text-sm hover:bg-[#F5D061] transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 tv-focusable"
             >
               <Download className="w-4 h-4" />
-              <span>زیادکردن بۆ شاشە</span>
+              <span>داگرتنی ئەپ</span>
             </button>
           </div>
         </div>
@@ -1003,6 +1003,15 @@ export function PlayerApp({
               </p>
             </div>
             <div className="space-y-2.5 pt-1">
+              <a
+                href="https://github.com/rebenyavari0-ops/Rebin-4k/releases/latest/download/Rebin-4K-TV.apk"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full min-h-[44px] rounded-xl bg-[#D4AF37] text-[#09090B] font-bold text-sm hover:bg-[#F5D061] transition-colors flex items-center justify-center gap-2"
+              >
+                <Download className="w-4 h-4" />
+                <span>داگرتنی APK بۆ Android TV و مۆبایل</span>
+              </a>
               {deferredInstallPrompt && (
                 <button
                   type="button"
@@ -1012,7 +1021,7 @@ export function PlayerApp({
                       setShowInstallModal(false);
                     });
                   }}
-                  className="w-full min-h-[44px] rounded-xl bg-[#D4AF37] text-[#09090B] font-bold text-sm hover:bg-[#F5D061] transition-colors"
+                  className="w-full min-h-[44px] rounded-xl bg-white/10 hover:bg-white/15 text-[#F5F2EB] font-semibold text-sm transition-colors"
                 >
                   زیادکردنی خێرا بۆ شاشە
                 </button>
