@@ -107,12 +107,22 @@ export function VideoPlayer({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const isAndroidTvWebView =
     typeof navigator !== 'undefined' && navigator.userAgent.includes('Rebin4K-AndroidTV');
+  const isIosDevice =
+    typeof navigator !== 'undefined' &&
+    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+  // Remember the fastest working playback mode per channel during the session so switching back is instant
+  const channelModeCacheRef = useRef<
+    Map<string, 'native-direct' | 'native-proxy' | 'hls-direct' | 'hls-proxy'>
+  >(new Map());
 
   const [channelFlags, setChannelFlags] = useState<{
     id: string;
     useProxy: boolean;
     bypassProxy: boolean;
     forceNative: boolean;
+    forceHls: boolean;
     disableXtreamHls: boolean;
     triedProxy: boolean;
     triedNativeDirect: boolean;
@@ -122,6 +132,7 @@ export function VideoPlayer({
     useProxy: false,
     bypassProxy: false,
     forceNative: false,
+    forceHls: false,
     disableXtreamHls: false,
     triedProxy: false,
     triedNativeDirect: false,
@@ -131,21 +142,28 @@ export function VideoPlayer({
   const [showOsd, setShowOsd] = useState(false);
 
   const activeChannelId = channel?.id || '';
+  const cachedMode = activeChannelId ? channelModeCacheRef.current.get(activeChannelId) : undefined;
+
   const defaultFlags = {
     id: activeChannelId,
-    useProxy: false,
-    bypassProxy: false,
-    forceNative: false,
+    useProxy: cachedMode === 'native-proxy' || cachedMode === 'hls-proxy',
+    bypassProxy: cachedMode === 'native-direct' || (!cachedMode && isAndroidTvWebView),
+    forceNative:
+      cachedMode === 'native-direct' ||
+      cachedMode === 'native-proxy' ||
+      (!cachedMode && (isAndroidTvWebView || isIosDevice)),
+    forceHls: cachedMode === 'hls-direct' || cachedMode === 'hls-proxy',
     disableXtreamHls: false,
-    triedProxy: false,
-    triedNativeDirect: false,
-    triedNativeProxy: false,
+    triedProxy: cachedMode === 'hls-proxy',
+    triedNativeDirect: cachedMode === 'native-direct',
+    triedNativeProxy: cachedMode === 'native-proxy',
   };
   const currentFlags = channelFlags.id === activeChannelId ? channelFlags : defaultFlags;
   const {
     useProxy,
     bypassProxy,
     forceNative,
+    forceHls,
     disableXtreamHls,
     triedProxy,
     triedNativeDirect,
@@ -275,11 +293,26 @@ export function VideoPlayer({
       rawStreamUrl.toLowerCase().includes('output=hls') ||
       rawStreamUrl.toLowerCase().includes('type=m3u8');
 
+    const canNativeHls =
+      isAndroidTvWebView || isIosDevice || video.canPlayType('application/vnd.apple.mpegurl') !== '';
+
     const shouldUseHlsJs =
-      !forceNative &&
+      (forceHls || (!forceNative && !(isAndroidTvWebView || isIosDevice))) &&
       !isDirectVideoExt &&
       (hasM3u8Indicator || channel.stream_type === 'live') &&
       Hls.isSupported();
+
+    const recordWorkingMode = () => {
+      if (!activeChannelId) return;
+      const mode = shouldUseHlsJs
+        ? effectiveProxy
+          ? 'hls-proxy'
+          : 'hls-direct'
+        : effectiveProxy
+          ? 'native-proxy'
+          : 'native-direct';
+      channelModeCacheRef.current.set(activeChannelId, mode);
+    };
 
     const buildErrorMessage = (statusCode?: number): string => {
       if (effectiveProxy && statusCode === 404) {
@@ -297,8 +330,7 @@ export function VideoPlayer({
       return 'کێشە لە پەخشی ئەم کەناڵەدا هەیە. دەتوانیت هەوڵبدەیتەوە یان دۆخی پرۆکسی تاقی بکەیتەوە.';
     };
 
-    const canPlayNativeHls =
-      isAndroidTvWebView || video.canPlayType('application/vnd.apple.mpegurl') !== '';
+    const canPlayNativeHls = canNativeHls;
 
     const tryNativeFallback = (): boolean => {
       // On Android TV WebView, try direct native <video src="..."> first so Android's
@@ -306,6 +338,7 @@ export function VideoPlayer({
       if (isAndroidTvWebView && !triedNativeDirect) {
         updateChannelFlags(() => ({
           forceNative: true,
+          forceHls: false,
           bypassProxy: true,
           useProxy: false,
           triedNativeDirect: true,
@@ -315,6 +348,7 @@ export function VideoPlayer({
       if (!isAndroidTvWebView && canPlayNativeHls && !needsMixedContentProxy && !triedNativeDirect) {
         updateChannelFlags(() => ({
           forceNative: true,
+          forceHls: false,
           useProxy: false,
           triedNativeDirect: true,
         }));
@@ -323,9 +357,27 @@ export function VideoPlayer({
       if (canPlayNativeHls && !triedNativeProxy) {
         updateChannelFlags(() => ({
           forceNative: true,
+          forceHls: false,
           bypassProxy: false,
           useProxy: true,
           triedNativeProxy: true,
+        }));
+        return true;
+      }
+      return false;
+    };
+
+    const tryHlsFallback = (): boolean => {
+      if (!Hls.isSupported() || isDirectVideoExt) return false;
+      // On TV / iPhone, if native direct fails (e.g. UA blocked or CORS/format quirk),
+      // jump straight to hls.js via fast proxy (which uses Chrome/VLC UA + playlist cache).
+      if (!triedProxy) {
+        updateChannelFlags(() => ({
+          forceNative: false,
+          forceHls: true,
+          bypassProxy: false,
+          useProxy: true,
+          triedProxy: true,
         }));
         return true;
       }
@@ -345,26 +397,50 @@ export function VideoPlayer({
         startLevel: -1,
         startFragPrefetch: true,
         capLevelToPlayerSize: false,
-        abrEwmaDefaultEstimate: 1500000,
-        abrBandWidthFactor: 0.9,
-        abrBandWidthUpFactor: 0.7,
+        abrEwmaDefaultEstimate: isAndroidTvWebView ? 6000000 : 4000000,
+        abrBandWidthFactor: 0.95,
+        abrBandWidthUpFactor: 0.9,
         maxBufferLength: isAndroidTvWebView ? 10 : 12,
         maxMaxBufferLength: isAndroidTvWebView ? 20 : 24,
         maxBufferSize: isAndroidTvWebView ? 24 * 1000 * 1000 : 60 * 1000 * 1000,
         backBufferLength: isAndroidTvWebView ? 10 : 15,
-        manifestLoadingTimeOut: 7000,
+        manifestLoadingTimeOut: 4500,
         manifestLoadingMaxRetry: 1,
-        levelLoadingTimeOut: 7000,
-        levelLoadingMaxRetry: 1,
-        fragLoadingTimeOut: 10000,
+        manifestLoadingRetryDelay: 250,
+        levelLoadingTimeOut: 4500,
+        levelLoadingMaxRetry: 0,
+        levelLoadingRetryDelay: 250,
+        fragLoadingTimeOut: 7000,
         fragLoadingMaxRetry: 2,
+        fragLoadingRetryDelay: 300,
       });
       hlsRef.current = hls;
       hls.loadSource(resolvedUrl);
       hls.attachMedia(video);
 
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+        if (data.levels && data.levels.length > 1) {
+          let bestIdx = 0;
+          let bestScore = -1;
+          data.levels.forEach((lvl, idx) => {
+            const pixels = (lvl.width || 0) * (lvl.height || 0);
+            const score = pixels > 0 ? pixels * 1000000 + (lvl.bitrate || 0) : lvl.bitrate || 0;
+            if (score > bestScore) {
+              bestScore = score;
+              bestIdx = idx;
+            }
+          });
+          const best = data.levels[bestIdx];
+          const isUltraHeavy = (best?.height || 0) > 1080 || (best?.bitrate || 0) > 6500000;
+          // Start immediately on crisp HD/1080p when reasonably sized;
+          // for ultra-heavy 4K streams, open fast and upgrade straight to 4K on the next chunk.
+          if (!isUltraHeavy) {
+            hls.startLevel = bestIdx;
+          }
+          hls.nextLevel = bestIdx;
+        }
         setIsLoading(false);
+        recordWorkingMode();
         attemptPlay();
       });
 
@@ -451,19 +527,29 @@ export function VideoPlayer({
     video.src = resolvedUrl;
     video.load();
 
-    const handleReady = () => {
-      setIsLoading(false);
-      attemptPlay();
+    let settled = false;
+    let fallbackTriggered = false;
+
+    const clearWatchdog = () => {
+      if (watchdogTimer) {
+        window.clearTimeout(watchdogTimer);
+        watchdogTimer = 0;
+      }
     };
-    const handlePlaying = () => {
-      setIsLoading(false);
-      setIsPlaying(true);
-    };
-    const handleError = () => {
-      // Try switching between direct native and proxied native at most once each (no loops)
+
+    const advanceNativeFallback = () => {
+      if (fallbackTriggered) return;
+      fallbackTriggered = true;
+      clearWatchdog();
+
+      // 1. If direct native failed on TV/iOS (e.g. UA blocked or server prefers HLS proxy),
+      //    try hls.js via fast proxy immediately (handles Chrome/VLC UA + playlist caching).
+      if (!effectiveProxy && tryHlsFallback()) return;
+      // 2. Try switching between direct native and proxied native at most once each
       if (!effectiveProxy && !triedNativeProxy && canPlayNativeHls) {
         updateChannelFlags(() => ({
           forceNative: true,
+          forceHls: false,
           bypassProxy: false,
           useProxy: true,
           triedNativeDirect: true,
@@ -474,6 +560,7 @@ export function VideoPlayer({
       if (effectiveProxy && isAndroidTvWebView && !triedNativeDirect) {
         updateChannelFlags(() => ({
           forceNative: true,
+          forceHls: false,
           bypassProxy: true,
           useProxy: false,
           triedNativeDirect: true,
@@ -483,6 +570,10 @@ export function VideoPlayer({
       if (!disableXtreamHls && xtreamHlsCandidate) {
         updateChannelFlags(() => ({
           disableXtreamHls: true,
+          forceNative: isAndroidTvWebView || isIosDevice,
+          forceHls: false,
+          bypassProxy: isAndroidTvWebView,
+          useProxy: false,
           triedNativeDirect: false,
           triedNativeProxy: false,
           triedProxy: false,
@@ -497,12 +588,38 @@ export function VideoPlayer({
       );
     };
 
+    // Fast 4.5s startup watchdog so silent hangs on Android TV / iOS fall back instead of spinning forever
+    let watchdogTimer = window.setTimeout(() => {
+      if (!settled && video.readyState < 2) {
+        advanceNativeFallback();
+      }
+    }, 4500);
+
+    const handleReady = () => {
+      settled = true;
+      clearWatchdog();
+      setIsLoading(false);
+      recordWorkingMode();
+      attemptPlay();
+    };
+    const handlePlaying = () => {
+      settled = true;
+      clearWatchdog();
+      setIsLoading(false);
+      setIsPlaying(true);
+      recordWorkingMode();
+    };
+    const handleError = () => {
+      advanceNativeFallback();
+    };
+
     video.addEventListener('loadedmetadata', handleReady);
     video.addEventListener('loadeddata', handleReady);
     video.addEventListener('canplay', handleReady);
     video.addEventListener('playing', handlePlaying);
     video.addEventListener('error', handleError);
     return () => {
+      clearWatchdog();
       video.removeEventListener('loadedmetadata', handleReady);
       video.removeEventListener('loadeddata', handleReady);
       video.removeEventListener('canplay', handleReady);
@@ -519,11 +636,13 @@ export function VideoPlayer({
     effectiveProxy,
     needsMixedContentProxy,
     forceNative,
+    forceHls,
     disableXtreamHls,
     triedProxy,
     triedNativeDirect,
     triedNativeProxy,
     isAndroidTvWebView,
+    isIosDevice,
     xtreamHlsCandidate,
     isImageLink,
     reloadSeed,
@@ -878,10 +997,12 @@ export function VideoPlayer({
               type="button"
               onClick={() => {
                 setErrorMsg(null);
+                if (activeChannelId) channelModeCacheRef.current.delete(activeChannelId);
                 updateChannelFlags(() => ({
                   useProxy: false,
-                  bypassProxy: false,
-                  forceNative: false,
+                  bypassProxy: isAndroidTvWebView,
+                  forceNative: isAndroidTvWebView || isIosDevice,
+                  forceHls: false,
                   disableXtreamHls: false,
                   triedProxy: false,
                   triedNativeDirect: false,
@@ -899,9 +1020,11 @@ export function VideoPlayer({
                 type="button"
                 onClick={() => {
                   setErrorMsg(null);
+                  if (activeChannelId) channelModeCacheRef.current.delete(activeChannelId);
                   if (effectiveProxy) {
                     updateChannelFlags(() => ({
-                      forceNative: isAndroidTvWebView,
+                      forceNative: isAndroidTvWebView || isIosDevice,
+                      forceHls: !(isAndroidTvWebView || isIosDevice),
                       bypassProxy: isAndroidTvWebView,
                       useProxy: false,
                       triedNativeDirect: true,
@@ -911,6 +1034,7 @@ export function VideoPlayer({
                   } else {
                     updateChannelFlags(() => ({
                       forceNative: false,
+                      forceHls: true,
                       bypassProxy: false,
                       useProxy: true,
                       triedProxy: true,
@@ -1001,10 +1125,12 @@ export function VideoPlayer({
             disabled={needsMixedContentProxy && !isAndroidTvWebView}
             onClick={() => {
               setErrorMsg(null);
+              if (activeChannelId) channelModeCacheRef.current.delete(activeChannelId);
               if (effectiveProxy) {
                 if (isAndroidTvWebView) {
                   updateChannelFlags(() => ({
                     forceNative: true,
+                    forceHls: false,
                     bypassProxy: true,
                     useProxy: false,
                     triedNativeDirect: true,
@@ -1012,12 +1138,20 @@ export function VideoPlayer({
                     triedProxy: true,
                   }));
                 } else {
-                  setForceNative(false);
-                  setUseProxy(false);
+                  updateChannelFlags(() => ({
+                    forceNative: isIosDevice,
+                    forceHls: !isIosDevice,
+                    bypassProxy: false,
+                    useProxy: false,
+                    triedNativeDirect: true,
+                    triedNativeProxy: true,
+                    triedProxy: true,
+                  }));
                 }
               } else {
                 updateChannelFlags(() => ({
                   forceNative: false,
+                  forceHls: true,
                   bypassProxy: false,
                   useProxy: true,
                   triedProxy: true,
