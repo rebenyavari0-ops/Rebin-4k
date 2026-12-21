@@ -105,37 +105,70 @@ export function VideoPlayer({
   const [cssFullscreen, setCssFullscreen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const isAndroidTvWebView =
+    typeof navigator !== 'undefined' && navigator.userAgent.includes('Rebin4K-AndroidTV');
+
   const [channelFlags, setChannelFlags] = useState<{
     id: string;
     useProxy: boolean;
+    bypassProxy: boolean;
     forceNative: boolean;
     disableXtreamHls: boolean;
-  }>({ id: '', useProxy: false, forceNative: false, disableXtreamHls: false });
+    triedProxy: boolean;
+    triedNativeDirect: boolean;
+    triedNativeProxy: boolean;
+  }>({
+    id: '',
+    useProxy: false,
+    bypassProxy: false,
+    forceNative: false,
+    disableXtreamHls: false,
+    triedProxy: false,
+    triedNativeDirect: false,
+    triedNativeProxy: false,
+  });
   const [reloadSeed, setReloadSeed] = useState(0);
   const [showOsd, setShowOsd] = useState(false);
 
   const activeChannelId = channel?.id || '';
-  const useProxy = channelFlags.id === activeChannelId ? channelFlags.useProxy : false;
-  const forceNative = channelFlags.id === activeChannelId ? channelFlags.forceNative : false;
-  const disableXtreamHls = channelFlags.id === activeChannelId ? channelFlags.disableXtreamHls : false;
+  const defaultFlags = {
+    id: activeChannelId,
+    useProxy: false,
+    bypassProxy: false,
+    forceNative: false,
+    disableXtreamHls: false,
+    triedProxy: false,
+    triedNativeDirect: false,
+    triedNativeProxy: false,
+  };
+  const currentFlags = channelFlags.id === activeChannelId ? channelFlags : defaultFlags;
+  const {
+    useProxy,
+    bypassProxy,
+    forceNative,
+    disableXtreamHls,
+    triedProxy,
+    triedNativeDirect,
+    triedNativeProxy,
+  } = currentFlags;
+
+  const updateChannelFlags = (
+    updater: (cur: typeof defaultFlags) => Partial<typeof defaultFlags>
+  ) => {
+    setChannelFlags((prev) => {
+      const cur = prev.id === activeChannelId ? prev : { ...defaultFlags };
+      return { ...cur, ...updater(cur) };
+    });
+  };
 
   const setUseProxy = (next: boolean | ((prev: boolean) => boolean)) => {
-    setChannelFlags((prev) => {
-      const cur = prev.id === activeChannelId ? prev : { id: activeChannelId, useProxy: false, forceNative: false, disableXtreamHls: false };
-      return { ...cur, useProxy: typeof next === 'function' ? next(cur.useProxy) : next };
+    updateChannelFlags((cur) => {
+      const val = typeof next === 'function' ? next(cur.useProxy) : next;
+      return { useProxy: val, bypassProxy: val ? false : cur.bypassProxy };
     });
   };
   const setForceNative = (next: boolean) => {
-    setChannelFlags((prev) => {
-      const cur = prev.id === activeChannelId ? prev : { id: activeChannelId, useProxy: false, forceNative: false, disableXtreamHls: false };
-      return { ...cur, forceNative: next };
-    });
-  };
-  const setDisableXtreamHls = (next: boolean) => {
-    setChannelFlags((prev) => {
-      const cur = prev.id === activeChannelId ? prev : { id: activeChannelId, useProxy: false, forceNative: false, disableXtreamHls: false };
-      return { ...cur, disableXtreamHls: next };
-    });
+    updateChannelFlags(() => ({ forceNative: next }));
   };
 
   volumeRef.current = volume;
@@ -154,7 +187,8 @@ export function VideoPlayer({
     );
   }, [rawStreamUrl]);
 
-  const effectiveProxy = useProxy || needsMixedContentProxy;
+  const effectiveProxy =
+    bypassProxy && isAndroidTvWebView ? false : useProxy || needsMixedContentProxy;
 
   const resolvedUrl = useMemo(() => {
     if (!rawStreamUrl) return '';
@@ -263,13 +297,50 @@ export function VideoPlayer({
       return 'کێشە لە پەخشی ئەم کەناڵەدا هەیە. دەتوانیت هەوڵبدەیتەوە یان دۆخی پرۆکسی تاقی بکەیتەوە.';
     };
 
+    const canPlayNativeHls =
+      isAndroidTvWebView || video.canPlayType('application/vnd.apple.mpegurl') !== '';
+
+    const tryNativeFallback = (): boolean => {
+      // On Android TV WebView, try direct native <video src="..."> first so Android's
+      // hardware MediaCodec decodes HEVC/H.265/1080p50 directly from the TV's own IP.
+      if (isAndroidTvWebView && !triedNativeDirect) {
+        updateChannelFlags(() => ({
+          forceNative: true,
+          bypassProxy: true,
+          useProxy: false,
+          triedNativeDirect: true,
+        }));
+        return true;
+      }
+      if (!isAndroidTvWebView && canPlayNativeHls && !needsMixedContentProxy && !triedNativeDirect) {
+        updateChannelFlags(() => ({
+          forceNative: true,
+          useProxy: false,
+          triedNativeDirect: true,
+        }));
+        return true;
+      }
+      if (canPlayNativeHls && !triedNativeProxy) {
+        updateChannelFlags(() => ({
+          forceNative: true,
+          bypassProxy: false,
+          useProxy: true,
+          triedNativeProxy: true,
+        }));
+        return true;
+      }
+      return false;
+    };
+
     if (shouldUseHlsJs) {
       let mediaRecoveryAttempts = 0;
       let networkRetryAttempts = 0;
 
-      // Fast startup + crisp adaptive HD/4K upgrade (never stalls waiting for huge 4K segment on frame 1)
+      // Fast startup + crisp adaptive HD/4K upgrade.
+      // Disable Web Worker inside Android TV WebView to prevent worker crashes/freezes on low-RAM TVs.
       const hls = new Hls({
-        enableWorker: true,
+        enableWorker: !isAndroidTvWebView,
+        enableSoftwareAES: true,
         lowLatencyMode: false,
         startLevel: -1,
         startFragPrefetch: true,
@@ -277,9 +348,10 @@ export function VideoPlayer({
         abrEwmaDefaultEstimate: 1500000,
         abrBandWidthFactor: 0.9,
         abrBandWidthUpFactor: 0.7,
-        maxBufferLength: 12,
-        maxMaxBufferLength: 24,
-        backBufferLength: 15,
+        maxBufferLength: isAndroidTvWebView ? 10 : 12,
+        maxMaxBufferLength: isAndroidTvWebView ? 20 : 24,
+        maxBufferSize: isAndroidTvWebView ? 24 * 1000 * 1000 : 60 * 1000 * 1000,
+        backBufferLength: isAndroidTvWebView ? 10 : 15,
         manifestLoadingTimeOut: 7000,
         manifestLoadingMaxRetry: 1,
         levelLoadingTimeOut: 7000,
@@ -301,49 +373,69 @@ export function VideoPlayer({
 
         const statusCode = data.response?.code;
 
+        // Incompatible codec (e.g., HEVC / hvc1 / hev1 on Android TV WebView MSE):
+        // jump straight to native hardware <video> decoder instead of looping MSE recovery.
+        if (data.details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {
+          if (tryNativeFallback()) return;
+          setIsLoading(false);
+          setErrorMsg('فۆرمات یان کۆدێکی دەنگ/وێنەی ئەم کەناڵە لەم تیڤییەدا پشتگیری ناکرێت.');
+          return;
+        }
+
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          if (!effectiveProxy) {
-            setUseProxy(true);
+          if (!effectiveProxy && !triedProxy) {
+            updateChannelFlags(() => ({ useProxy: true, bypassProxy: false, triedProxy: true }));
             return;
           }
           if (!disableXtreamHls && xtreamHlsCandidate && statusCode === 404) {
-            setDisableXtreamHls(true);
+            updateChannelFlags(() => ({ disableXtreamHls: true }));
             return;
           }
-          if (statusCode !== 404 && statusCode !== 400 && statusCode !== 401 && statusCode !== 403 && statusCode !== 429 && networkRetryAttempts < 1) {
+          if (
+            statusCode !== 404 &&
+            statusCode !== 400 &&
+            statusCode !== 401 &&
+            statusCode !== 403 &&
+            statusCode !== 429 &&
+            networkRetryAttempts < 1
+          ) {
             networkRetryAttempts += 1;
             hls.startLoad();
             return;
           }
+          // On Android TV WebView, if the cloud proxy failed (e.g. datacenter IP blocked / 403 / 429 / 502),
+          // fall back to direct native <video> straight from the TV's own Wi-Fi/ISP IP.
+          if (tryNativeFallback()) return;
           setIsLoading(false);
           setErrorMsg(buildErrorMessage(statusCode));
           return;
         }
 
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-          if (mediaRecoveryAttempts < 1) {
-            mediaRecoveryAttempts += 1;
+          if (mediaRecoveryAttempts === 0) {
+            mediaRecoveryAttempts = 1;
             hls.recoverMediaError();
             return;
           }
-          if (!hasM3u8Indicator && !forceNative) {
-            setForceNative(true);
+          if (mediaRecoveryAttempts === 1) {
+            mediaRecoveryAttempts = 2;
+            hls.swapAudioCodec();
+            hls.recoverMediaError();
             return;
           }
+          // Always allow native hardware <video> fallback even for .m3u8 URLs
+          if (tryNativeFallback()) return;
           setIsLoading(false);
           setErrorMsg('فۆرمات یان کۆدێکی دەنگ/وێنەی ئەم کەناڵە لەم وێبگەڕەدا پشتگیری ناکرێت.');
           return;
         }
 
-        // Manifest parsing error or unsupported stream -> try fallback once
+        // Manifest parsing error or unsupported stream -> try original URL or native hardware decoder
         if (!disableXtreamHls && xtreamHlsCandidate && statusCode !== 404) {
-          setDisableXtreamHls(true);
+          updateChannelFlags(() => ({ disableXtreamHls: true }));
           return;
         }
-        if (!forceNative && statusCode !== 404) {
-          setForceNative(true);
-          return;
-        }
+        if (tryNativeFallback()) return;
 
         setIsLoading(false);
         setErrorMsg(buildErrorMessage(statusCode));
@@ -355,34 +447,66 @@ export function VideoPlayer({
       };
     }
 
-    // Native HLS (Safari/iOS) or direct MP4/WebM/OGG/MOV
+    // Native HLS (iOS Safari / Android TV WebView hardware MediaCodec) or direct MP4/WebM/OGG/MOV
     video.src = resolvedUrl;
+    video.load();
 
-    const handleCanPlay = () => {
+    const handleReady = () => {
       setIsLoading(false);
       attemptPlay();
     };
+    const handlePlaying = () => {
+      setIsLoading(false);
+      setIsPlaying(true);
+    };
     const handleError = () => {
-      if (!effectiveProxy) {
-        setUseProxy(true);
+      // Try switching between direct native and proxied native at most once each (no loops)
+      if (!effectiveProxy && !triedNativeProxy && canPlayNativeHls) {
+        updateChannelFlags(() => ({
+          forceNative: true,
+          bypassProxy: false,
+          useProxy: true,
+          triedNativeDirect: true,
+          triedNativeProxy: true,
+        }));
+        return;
+      }
+      if (effectiveProxy && isAndroidTvWebView && !triedNativeDirect) {
+        updateChannelFlags(() => ({
+          forceNative: true,
+          bypassProxy: true,
+          useProxy: false,
+          triedNativeDirect: true,
+        }));
         return;
       }
       if (!disableXtreamHls && xtreamHlsCandidate) {
-        setDisableXtreamHls(true);
+        updateChannelFlags(() => ({
+          disableXtreamHls: true,
+          triedNativeDirect: false,
+          triedNativeProxy: false,
+          triedProxy: false,
+        }));
         return;
       }
       setIsLoading(false);
       setErrorMsg(
         needsMixedContentProxy
           ? 'ئەم کەناڵەی HTTP لە سەرچاوەکەوە لەکارکەوتووە یان پێویستی بە پرۆکسی سێرڤەرە.'
-          : 'ئەم فۆرماتە یان بەستەرە لە وێبگەڕدا کارناکات.'
+          : 'ئەم فۆرماتە یان بەستەرە لەم ئامێرەدا کارناکات.'
       );
     };
 
-    video.addEventListener('canplay', handleCanPlay);
+    video.addEventListener('loadedmetadata', handleReady);
+    video.addEventListener('loadeddata', handleReady);
+    video.addEventListener('canplay', handleReady);
+    video.addEventListener('playing', handlePlaying);
     video.addEventListener('error', handleError);
     return () => {
-      video.removeEventListener('canplay', handleCanPlay);
+      video.removeEventListener('loadedmetadata', handleReady);
+      video.removeEventListener('loadeddata', handleReady);
+      video.removeEventListener('canplay', handleReady);
+      video.removeEventListener('playing', handlePlaying);
       video.removeEventListener('error', handleError);
       video.removeAttribute('src');
       video.load();
@@ -396,6 +520,10 @@ export function VideoPlayer({
     needsMixedContentProxy,
     forceNative,
     disableXtreamHls,
+    triedProxy,
+    triedNativeDirect,
+    triedNativeProxy,
+    isAndroidTvWebView,
     xtreamHlsCandidate,
     isImageLink,
     reloadSeed,
@@ -521,9 +649,6 @@ export function VideoPlayer({
       }
     }
   };
-
-  const isAndroidTvWebView =
-    typeof navigator !== 'undefined' && navigator.userAgent.includes('Rebin4K-AndroidTV');
 
   // Lock body scroll and notify parent while custom fullscreen is active
   useEffect(() => {
@@ -753,7 +878,15 @@ export function VideoPlayer({
               type="button"
               onClick={() => {
                 setErrorMsg(null);
-                setForceNative(false);
+                updateChannelFlags(() => ({
+                  useProxy: false,
+                  bypassProxy: false,
+                  forceNative: false,
+                  disableXtreamHls: false,
+                  triedProxy: false,
+                  triedNativeDirect: false,
+                  triedNativeProxy: false,
+                }));
                 setReloadSeed((s) => s + 1);
               }}
               className="px-4 py-2.5 rounded-xl bg-[#D4AF37] text-[#09090B] font-semibold text-sm flex items-center gap-2 hover:bg-[#F5D061] transition-colors tv-focusable"
@@ -761,17 +894,35 @@ export function VideoPlayer({
               <RefreshCw className="w-4 h-4" />
               <span>هەوڵدانەوە</span>
             </button>
-            {!needsMixedContentProxy && (
+            {(!needsMixedContentProxy || isAndroidTvWebView) && (
               <button
                 type="button"
                 onClick={() => {
-                  setForceNative(false);
-                  setUseProxy((p) => !p);
+                  setErrorMsg(null);
+                  if (effectiveProxy) {
+                    updateChannelFlags(() => ({
+                      forceNative: isAndroidTvWebView,
+                      bypassProxy: isAndroidTvWebView,
+                      useProxy: false,
+                      triedNativeDirect: true,
+                      triedNativeProxy: true,
+                      triedProxy: true,
+                    }));
+                  } else {
+                    updateChannelFlags(() => ({
+                      forceNative: false,
+                      bypassProxy: false,
+                      useProxy: true,
+                      triedProxy: true,
+                      triedNativeDirect: true,
+                      triedNativeProxy: true,
+                    }));
+                  }
                 }}
                 className="px-4 py-2.5 rounded-xl bg-[#18181B] border border-white/15 text-[#F5F2EB] text-sm flex items-center gap-2 hover:border-[#D4AF37] transition-colors tv-focusable"
               >
                 <ShieldCheck className="w-4 h-4 text-[#D4AF37]" />
-                <span>{useProxy ? 'پەخشی ڕاستەوخۆ' : 'بەکارهێنانی پرۆکسی سێرڤەر'}</span>
+                <span>{effectiveProxy ? 'پەخشی ڕاستەوخۆ' : 'بەکارهێنانی پرۆکسی سێرڤەر'}</span>
               </button>
             )}
           </div>
@@ -847,18 +998,41 @@ export function VideoPlayer({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            disabled={needsMixedContentProxy}
+            disabled={needsMixedContentProxy && !isAndroidTvWebView}
             onClick={() => {
-              setForceNative(false);
-              setUseProxy((p) => !p);
+              setErrorMsg(null);
+              if (effectiveProxy) {
+                if (isAndroidTvWebView) {
+                  updateChannelFlags(() => ({
+                    forceNative: true,
+                    bypassProxy: true,
+                    useProxy: false,
+                    triedNativeDirect: true,
+                    triedNativeProxy: true,
+                    triedProxy: true,
+                  }));
+                } else {
+                  setForceNative(false);
+                  setUseProxy(false);
+                }
+              } else {
+                updateChannelFlags(() => ({
+                  forceNative: false,
+                  bypassProxy: false,
+                  useProxy: true,
+                  triedProxy: true,
+                  triedNativeDirect: true,
+                  triedNativeProxy: true,
+                }));
+              }
             }}
             className={`hidden md:flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 tv-focusable ${
               effectiveProxy
                 ? 'bg-[#D4AF37]/20 border-[#D4AF37]/50 text-[#F5D061]'
                 : 'bg-white/10 border-white/10 text-[#E4E4E7] hover:bg-white/20'
-            } ${needsMixedContentProxy ? 'opacity-80 cursor-default' : ''}`}
+            } ${needsMixedContentProxy && !isAndroidTvWebView ? 'opacity-80 cursor-default' : ''}`}
             title={
-              needsMixedContentProxy
+              needsMixedContentProxy && !isAndroidTvWebView
                 ? 'لینکەکانی HTTP لەسەر HTTPS بە خۆکاری بە پرۆکسی کاردەکەن'
                 : 'گۆڕینی دۆخی پەخشی HTTP/HTTPS'
             }
