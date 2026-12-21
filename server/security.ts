@@ -134,13 +134,23 @@ export function validateStreamUrlSyntax(rawUrl: string): URL | null {
   }
 }
 
+const DNS_CACHE_TTL_MS = 60_000;
+const DNS_CACHE_MAX_ENTRIES = 300;
+const verifiedPublicHostCache = new Map<string, number>();
+
 export async function validatePublicOutboundUrl(rawUrl: string): Promise<URL | null> {
   const parsed = validateStreamUrlSyntax(rawUrl);
   if (!parsed) return null;
 
-  const hostname = parsed.hostname;
+  const hostname = parsed.hostname.toLowerCase();
   if (net.isIP(hostname)) {
     return isPrivateOrReservedIp(hostname) ? null : parsed;
+  }
+
+  const now = Date.now();
+  const cachedUntil = verifiedPublicHostCache.get(hostname);
+  if (cachedUntil && cachedUntil > now) {
+    return parsed;
   }
 
   try {
@@ -148,11 +158,18 @@ export async function validatePublicOutboundUrl(rawUrl: string): Promise<URL | n
     if (!addresses.length) return null;
     for (const entry of addresses) {
       if (isPrivateOrReservedIp(entry.address)) {
+        verifiedPublicHostCache.delete(hostname);
         return null;
       }
     }
+    if (verifiedPublicHostCache.size >= DNS_CACHE_MAX_ENTRIES) {
+      const oldestKey = verifiedPublicHostCache.keys().next().value;
+      if (oldestKey) verifiedPublicHostCache.delete(oldestKey);
+    }
+    verifiedPublicHostCache.set(hostname, now + DNS_CACHE_TTL_MS);
     return parsed;
   } catch {
+    verifiedPublicHostCache.delete(hostname);
     return null;
   }
 }

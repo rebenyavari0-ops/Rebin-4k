@@ -31,6 +31,16 @@ function toXtreamHlsUrl(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+
+    // Convert ?output=ts / ?output=mpegts / ?type=ts query params to HLS
+    const outputParam = parsed.searchParams.get('output')?.toLowerCase();
+    const typeParam = parsed.searchParams.get('type')?.toLowerCase();
+    if (outputParam === 'ts' || outputParam === 'mpegts' || typeParam === 'ts') {
+      if (outputParam) parsed.searchParams.set('output', 'm3u8');
+      if (typeParam) parsed.searchParams.set('type', 'm3u8_plus');
+      return parsed.href;
+    }
+
     const p = parsed.pathname;
     if (p.toLowerCase().endsWith('.m3u8')) return null;
 
@@ -95,11 +105,38 @@ export function VideoPlayer({
   const [cssFullscreen, setCssFullscreen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [useProxy, setUseProxy] = useState(false);
-  const [forceNative, setForceNative] = useState(false);
-  const [disableXtreamHls, setDisableXtreamHls] = useState(false);
+  const [channelFlags, setChannelFlags] = useState<{
+    id: string;
+    useProxy: boolean;
+    forceNative: boolean;
+    disableXtreamHls: boolean;
+  }>({ id: '', useProxy: false, forceNative: false, disableXtreamHls: false });
   const [reloadSeed, setReloadSeed] = useState(0);
   const [showOsd, setShowOsd] = useState(false);
+
+  const activeChannelId = channel?.id || '';
+  const useProxy = channelFlags.id === activeChannelId ? channelFlags.useProxy : false;
+  const forceNative = channelFlags.id === activeChannelId ? channelFlags.forceNative : false;
+  const disableXtreamHls = channelFlags.id === activeChannelId ? channelFlags.disableXtreamHls : false;
+
+  const setUseProxy = (next: boolean | ((prev: boolean) => boolean)) => {
+    setChannelFlags((prev) => {
+      const cur = prev.id === activeChannelId ? prev : { id: activeChannelId, useProxy: false, forceNative: false, disableXtreamHls: false };
+      return { ...cur, useProxy: typeof next === 'function' ? next(cur.useProxy) : next };
+    });
+  };
+  const setForceNative = (next: boolean) => {
+    setChannelFlags((prev) => {
+      const cur = prev.id === activeChannelId ? prev : { id: activeChannelId, useProxy: false, forceNative: false, disableXtreamHls: false };
+      return { ...cur, forceNative: next };
+    });
+  };
+  const setDisableXtreamHls = (next: boolean) => {
+    setChannelFlags((prev) => {
+      const cur = prev.id === activeChannelId ? prev : { id: activeChannelId, useProxy: false, forceNative: false, disableXtreamHls: false };
+      return { ...cur, disableXtreamHls: next };
+    });
+  };
 
   volumeRef.current = volume;
   autoMutedRef.current = autoMuted;
@@ -128,9 +165,6 @@ export function VideoPlayer({
   }, [rawStreamUrl, effectiveProxy]);
 
   useEffect(() => {
-    setUseProxy(false);
-    setForceNative(false);
-    setDisableXtreamHls(false);
     setErrorMsg(null);
     userPausedRef.current = false;
     // Try playing each newly selected channel with sound unless user manually muted
@@ -217,6 +251,9 @@ export function VideoPlayer({
       if (effectiveProxy && statusCode === 404) {
         return 'پرۆکسی پەخش لەسەر سێرڤەر هێشتا چالاک نەکراوە. تکایە لە AI Studio دوگمەی GitHub Sync دابگرە تا لینکەکانی HTTP و کەناڵە داخراوەکان کاربکەن.';
       }
+      if (statusCode === 429) {
+        return 'سێرڤەری ئەم کەناڵە قەرەباڵغە یان سنووری هێڵی پڕ بووە (کۆدی 429). کەمێکی تر هەوڵبدەرەوە.';
+      }
       if (statusCode === 403 || statusCode === 401) {
         return 'سێرڤەری ئەم کەناڵە ڕێگە بە پەخش لە وێبگەڕ نادات (کۆدی ' + statusCode + ').';
       }
@@ -230,39 +267,31 @@ export function VideoPlayer({
       let mediaRecoveryAttempts = 0;
       let networkRetryAttempts = 0;
 
+      // Fast startup + crisp adaptive HD/4K upgrade (never stalls waiting for huge 4K segment on frame 1)
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
+        startLevel: -1,
+        startFragPrefetch: true,
         capLevelToPlayerSize: false,
-        abrEwmaDefaultEstimate: 5000000,
-        abrBandWidthFactor: 0.95,
+        abrEwmaDefaultEstimate: 1500000,
+        abrBandWidthFactor: 0.9,
         abrBandWidthUpFactor: 0.7,
-        maxBufferLength: 30,
-        backBufferLength: 30,
-        manifestLoadingTimeOut: 15000,
-        levelLoadingTimeOut: 15000,
-        fragLoadingTimeOut: 20000,
+        maxBufferLength: 12,
+        maxMaxBufferLength: 24,
+        backBufferLength: 15,
+        manifestLoadingTimeOut: 7000,
+        manifestLoadingMaxRetry: 1,
+        levelLoadingTimeOut: 7000,
+        levelLoadingMaxRetry: 1,
+        fragLoadingTimeOut: 10000,
+        fragLoadingMaxRetry: 2,
       });
       hlsRef.current = hls;
       hls.loadSource(resolvedUrl);
       hls.attachMedia(video);
 
-      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
-        if (data.levels && data.levels.length > 1) {
-          let bestIdx = 0;
-          for (let i = 1; i < data.levels.length; i += 1) {
-            const cur = data.levels[i];
-            const best = data.levels[bestIdx];
-            if (
-              (cur.height || 0) > (best.height || 0) ||
-              ((cur.height || 0) === (best.height || 0) && (cur.bitrate || 0) > (best.bitrate || 0))
-            ) {
-              bestIdx = i;
-            }
-          }
-          hls.startLevel = bestIdx;
-          hls.nextLevel = bestIdx;
-        }
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
         setIsLoading(false);
         attemptPlay();
       });
@@ -281,7 +310,7 @@ export function VideoPlayer({
             setDisableXtreamHls(true);
             return;
           }
-          if (statusCode !== 404 && statusCode !== 400 && statusCode !== 401 && statusCode !== 403 && networkRetryAttempts < 1) {
+          if (statusCode !== 404 && statusCode !== 400 && statusCode !== 401 && statusCode !== 403 && statusCode !== 429 && networkRetryAttempts < 1) {
             networkRetryAttempts += 1;
             hls.startLoad();
             return;

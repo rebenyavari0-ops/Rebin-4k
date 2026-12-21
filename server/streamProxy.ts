@@ -3,6 +3,10 @@ import { safeFetchPublic } from './security.ts';
 
 const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024;
 
+const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+const VLC_USER_AGENT = 'VLC/3.0.20 LibVLC/3.0.20';
+
 export function rewriteM3u8Playlist(playlistText: string, baseForRelative: string): string {
   return playlistText
     .split(/\r?\n/)
@@ -10,12 +14,12 @@ export function rewriteM3u8Playlist(playlistText: string, baseForRelative: strin
       const trimmed = line.trim();
       if (!trimmed) return line;
       if (trimmed.startsWith('#')) {
-        return trimmed.replace(/URI="([^"]+)"/g, (_match, uri: string) => {
+        return trimmed.replace(/URI=(["'])([^"']+)\1/g, (_match, quote: string, uri: string) => {
           try {
             const abs = new URL(uri, baseForRelative).href;
-            return `URI="/api/stream-proxy?url=${encodeURIComponent(abs)}"`;
+            return `URI=${quote}/api/stream-proxy?url=${encodeURIComponent(abs)}${quote}`;
           } catch {
-            return `URI="${uri}"`;
+            return `URI=${quote}${uri}${quote}`;
           }
         });
       }
@@ -37,6 +41,14 @@ function startsWithExtM3u(chunk: Uint8Array): boolean {
   return sample.startsWith('#EXTM3U');
 }
 
+function buildUpstreamOrigin(rawUrl: string): string | undefined {
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function handleStreamProxyRequest(
   rawUrl: string,
   options: {
@@ -49,19 +61,39 @@ export async function handleStreamProxyRequest(
   const { method = 'GET', rangeHeader, onClose, res } = options;
 
   try {
-    const fetched = await safeFetchPublic(rawUrl, {
-      headers: {
-        'User-Agent': 'Rebin4K-Player/1.0',
-        Accept: '*/*',
-        ...(rangeHeader ? { Range: rangeHeader } : {}),
-      },
-      timeoutMs: 15000,
+    const baseHeaders: Record<string, string> = {
+      'User-Agent': BROWSER_USER_AGENT,
+      Accept: '*/*',
+      ...(rangeHeader ? { Range: rangeHeader } : {}),
+    };
+
+    let fetched = await safeFetchPublic(rawUrl, {
+      headers: baseHeaders,
+      timeoutMs: 10000,
     });
 
     if (!fetched) {
       res.statusCode = 400;
       res.end('Invalid stream URL');
       return;
+    }
+
+    // Retry once with VLC User-Agent + Referer if upstream rejects generic browser requests (common on IPTV panels)
+    if (fetched.response.status === 403 || fetched.response.status === 406) {
+      await fetched.response.body?.cancel().catch(() => {});
+      const origin = buildUpstreamOrigin(fetched.finalUrl.href);
+      const retryFetched = await safeFetchPublic(rawUrl, {
+        headers: {
+          'User-Agent': VLC_USER_AGENT,
+          Accept: '*/*',
+          ...(origin ? { Referer: `${origin}/`, Origin: origin } : {}),
+          ...(rangeHeader ? { Range: rangeHeader } : {}),
+        },
+        timeoutMs: 10000,
+      });
+      if (retryFetched) {
+        fetched = retryFetched;
+      }
     }
 
     const { response: upstream, finalUrl: safeUrl } = fetched;
@@ -85,7 +117,8 @@ export async function handleStreamProxyRequest(
       lowerPath.endsWith('.ts') ||
       lowerPath.endsWith('.mp4') ||
       lowerPath.endsWith('.webm') ||
-      lowerPath.endsWith('.m4s');
+      lowerPath.endsWith('.m4s') ||
+      lowerPath.endsWith('.aac');
 
     if (definitelyPlaylist) {
       const playlistText = await upstream.text();
@@ -97,15 +130,22 @@ export async function handleStreamProxyRequest(
       return;
     }
 
+    const contentLength = upstream.headers.get('content-length');
+    const isCacheableSegment =
+      Boolean(contentLength) &&
+      (lowerPath.endsWith('.ts') || lowerPath.endsWith('.m4s') || lowerPath.endsWith('.aac'));
+
     if (method === 'HEAD' || !upstream.body) {
       res.statusCode = upstream.status;
       res.setHeader('Content-Type', contentType);
-      const contentLength = upstream.headers.get('content-length');
       if (contentLength) res.setHeader('Content-Length', contentLength);
       const acceptRanges = upstream.headers.get('accept-ranges');
       if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
       const contentRange = upstream.headers.get('content-range');
       if (contentRange) res.setHeader('Content-Range', contentRange);
+      if (isCacheableSegment) {
+        res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30');
+      }
       res.end();
       return;
     }
@@ -148,12 +188,14 @@ export async function handleStreamProxyRequest(
 
     res.statusCode = upstream.status;
     res.setHeader('Content-Type', contentType);
-    const contentLength = upstream.headers.get('content-length');
     if (contentLength) res.setHeader('Content-Length', contentLength);
     const acceptRanges = upstream.headers.get('accept-ranges');
     if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
     const contentRange = upstream.headers.get('content-range');
     if (contentRange) res.setHeader('Content-Range', contentRange);
+    if (isCacheableSegment) {
+      res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30');
+    }
 
     if (!res.writableEnded && !clientClosed) {
       res.write(Buffer.from(first.value));
