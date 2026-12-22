@@ -1,109 +1,353 @@
-import { useEffect, useRef } from 'react';
-import { X } from 'lucide-react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { Channel } from '../types.ts';
-import { ChannelLogo } from './ChannelLogo.tsx';
 
 interface SatelliteChannelDrawerProps {
   open: boolean;
   channels: Channel[];
   activeChannel: Channel | null;
+  categoryId: string;
   categoryLabel: string;
-  categoryMap: Map<string, string>;
   signalStrength: number;
   signalQuality: number;
   onSelectChannel: (channel: Channel) => void;
+  onSelectCategory: (categoryId: string) => void;
   onPrevCategory: () => void;
   onNextCategory: () => void;
   onOpenCategories: () => void;
   onClose: () => void;
 }
 
+const ROW_HEIGHT = 58;
+const OVERSCAN = 4;
+
+interface ChannelRowProps {
+  channel: Channel;
+  index: number;
+  isActive: boolean;
+  isCursor: boolean;
+  onTap: (channel: Channel) => void;
+  onHover: (index: number) => void;
+}
+
+const DrawerChannelRow = memo(function DrawerChannelRow({
+  channel,
+  index,
+  isActive,
+  isCursor,
+  onTap,
+  onHover,
+}: ChannelRowProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const logoSrc = (channel.logo_url || '').trim();
+  const showLogo = logoSrc.length > 0 && !imgFailed;
+
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        top: index * ROW_HEIGHT,
+        left: 0,
+        right: 0,
+        height: ROW_HEIGHT,
+        padding: '4px 14px',
+      }}
+    >
+      <button
+        type="button"
+        tabIndex={-1}
+        data-no-autoscroll="true"
+        onMouseEnter={() => onHover(index)}
+        onClick={() => onTap(channel)}
+        className={`w-full h-full rounded-full px-3.5 flex items-center gap-3 text-left outline-none select-none ${
+          isCursor
+            ? 'border-2 border-white bg-white/20'
+            : isActive
+              ? 'border border-white/45 bg-white/12'
+              : 'border border-white/20 bg-white/[0.06] hover:bg-white/12'
+        }`}
+      >
+        {/* 4-digit White Satellite Number */}
+        <span className="w-11 text-[15px] font-mono-nums font-medium text-white/95 shrink-0 tracking-wide">
+          {String(channel.number).padStart(4, '0')}
+        </span>
+
+        {/* Soft Rounded-Square Channel Logo Container (matches reference card) */}
+        <div className="w-9 h-9 rounded-lg shrink-0 overflow-hidden bg-white/15 border border-white/10 flex items-center justify-center">
+          {showLogo ? (
+            <img
+              src={logoSrc}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onError={() => setImgFailed(true)}
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <span className="text-[10px] font-bold text-white/80">TV</span>
+          )}
+        </div>
+
+        {/* Clean Single-Line Channel Name (Gold on focused row, matching 0005) */}
+        <span
+          className={`min-w-0 flex-1 text-[16px] font-bold truncate ${
+            isCursor ? 'text-[#FACC15]' : isActive ? 'text-[#FDE047]' : 'text-white'
+          }`}
+        >
+          {channel.name}
+        </span>
+
+        {/* Tiny Live Indicator Dot when currently playing */}
+        {isActive && (
+          <span
+            className="w-2.5 h-2.5 rounded-full bg-[#22C55E] shrink-0 mr-1"
+            aria-label="پەخشی چالاک"
+          />
+        )}
+      </button>
+    </div>
+  );
+});
+
 export function SatelliteChannelDrawer({
   open,
   channels,
   activeChannel,
+  categoryId,
   categoryLabel,
-  categoryMap,
   signalStrength,
   signalQuality,
   onSelectChannel,
+  onSelectCategory,
   onPrevCategory,
   onNextCategory,
   onOpenCategories,
   onClose,
 }: SatelliteChannelDrawerProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
-  const activeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [cursorIndex, setCursorIndex] = useState(0);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(420);
 
+  // Refs keep keydown listener stable so live signal ticks never reset cursor or scroll
+  const channelsRef = useRef(channels);
+  const cursorRef = useRef(cursorIndex);
+  const openedAtRef = useRef(0);
+  const callbacksRef = useRef({
+    onSelectChannel,
+    onSelectCategory,
+    onPrevCategory,
+    onNextCategory,
+    onOpenCategories,
+    onClose,
+  });
+
+  channelsRef.current = channels;
+  cursorRef.current = cursorIndex;
+  callbacksRef.current = {
+    onSelectChannel,
+    onSelectCategory,
+    onPrevCategory,
+    onNextCategory,
+    onOpenCategories,
+    onClose,
+  };
+
+  const applyInstantScrollToIndex = (index: number, center: boolean) => {
+    const el = listRef.current;
+    if (!el) return;
+    const vh = el.clientHeight || viewportHeight || 420;
+    const maxScroll = Math.max(0, channelsRef.current.length * ROW_HEIGHT - vh);
+    const itemTop = index * ROW_HEIGHT;
+    const itemBottom = itemTop + ROW_HEIGHT;
+
+    let nextTop = el.scrollTop;
+    if (center) {
+      nextTop = itemTop - vh / 2 + ROW_HEIGHT / 2;
+    } else if (itemTop < el.scrollTop) {
+      nextTop = itemTop;
+    } else if (itemBottom > el.scrollTop + vh) {
+      nextTop = itemBottom - vh;
+    }
+
+    const clamped = Math.max(0, Math.min(maxScroll, Math.round(nextTop)));
+    if (el.scrollTop !== clamped) {
+      el.scrollTop = clamped;
+    }
+    setScrollTop(clamped);
+  };
+
+  // Initialize cursor & scroll position strictly on open or category switch
   useEffect(() => {
     if (!open) return;
 
-    const timer = window.setTimeout(() => {
-      if (activeBtnRef.current) {
-        activeBtnRef.current.focus();
-        activeBtnRef.current.scrollIntoView({ block: 'center' });
-      } else {
-        const first = listRef.current?.querySelector<HTMLButtonElement>('button[data-ch-row="true"]');
-        first?.focus();
+    openedAtRef.current = Date.now();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+
+    const list = channelsRef.current;
+    const activeIdx = activeChannel
+      ? list.findIndex((c) => c.id === activeChannel.id)
+      : -1;
+    const initialIdx = activeIdx >= 0 ? activeIdx : 0;
+
+    setCursorIndex(initialIdx);
+    cursorRef.current = initialIdx;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const el = listRef.current;
+      if (el) {
+        const vh = el.clientHeight || 420;
+        setViewportHeight(vh);
+        const maxScroll = Math.max(0, list.length * ROW_HEIGHT - vh);
+        const target = Math.max(
+          0,
+          Math.min(maxScroll, Math.round(initialIdx * ROW_HEIGHT - vh / 2 + ROW_HEIGHT / 2))
+        );
+        el.scrollTop = target;
+        setScrollTop(target);
       }
-    }, 40);
+    });
+
+    const handleResize = () => {
+      if (listRef.current) {
+        setViewportHeight(listRef.current.clientHeight || 420);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', handleResize);
+    };
+    // Depend strictly on open & categoryId so live updates never yank focus/scroll
+  }, [open, categoryId]);
+
+  // Zero-lag capture-phase remote control listener
+  useEffect(() => {
+    if (!open) return;
+
+    const moveCursor = (nextIdx: number) => {
+      const len = channelsRef.current.length;
+      if (len === 0) return;
+      const wrapped = ((nextIdx % len) + len) % len;
+      cursorRef.current = wrapped;
+      setCursorIndex(wrapped);
+      applyInstantScrollToIndex(wrapped, false);
+    };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // If Category modal is open above this drawer, let Category modal handle keys
       if (document.querySelector('[role="dialog"][aria-label="بەشەکان"]')) return;
 
-      if (e.key === 'Escape' || e.key === 'Backspace') {
+      const key = e.key;
+      if (key === 'Escape' || key === 'Backspace') {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        callbacksRef.current.onClose();
         return;
       }
-      if (e.key === 'ArrowLeft') {
+
+      if (key === 'ArrowDown' || key === 'Down') {
         e.preventDefault();
         e.stopPropagation();
-        onPrevCategory();
+        moveCursor(cursorRef.current + 1);
         return;
       }
-      if (e.key === 'ArrowRight') {
+
+      if (key === 'ArrowUp' || key === 'Up') {
         e.preventDefault();
         e.stopPropagation();
-        onNextCategory();
+        moveCursor(cursorRef.current - 1);
         return;
       }
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        const container = listRef.current;
-        if (!container) return;
-        const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('button[data-ch-row="true"]'));
-        if (buttons.length === 0) return;
+
+      if (key === 'PageDown' || key === 'ChannelDown') {
         e.preventDefault();
         e.stopPropagation();
-        const curIdx = buttons.indexOf(document.activeElement as HTMLButtonElement);
-        const delta = e.key === 'ArrowDown' ? 1 : -1;
-        const nextIdx =
-          curIdx < 0
-            ? 0
-            : (curIdx + delta + buttons.length) % buttons.length;
-        buttons[nextIdx]?.focus();
-        buttons[nextIdx]?.scrollIntoView({ block: 'nearest' });
+        moveCursor(Math.min(channelsRef.current.length - 1, cursorRef.current + 6));
+        return;
+      }
+
+      if (key === 'PageUp' || key === 'ChannelUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        moveCursor(Math.max(0, cursorRef.current - 6));
+        return;
+      }
+
+      if (key === 'ArrowLeft' || key === 'Left') {
+        e.preventDefault();
+        e.stopPropagation();
+        callbacksRef.current.onPrevCategory();
+        return;
+      }
+
+      if (key === 'ArrowRight' || key === 'Right') {
+        e.preventDefault();
+        e.stopPropagation();
+        callbacksRef.current.onNextCategory();
+        return;
+      }
+
+      if (key === 'ColorF0Red' || key === 'r' || key === 'R') {
+        e.preventDefault();
+        e.stopPropagation();
+        callbacksRef.current.onOpenCategories();
+        return;
+      }
+
+      if (key === 'ColorF1Green') {
+        e.preventDefault();
+        e.stopPropagation();
+        callbacksRef.current.onSelectCategory('all');
+        return;
+      }
+
+      if (key === 'ColorF2Yellow') {
+        e.preventDefault();
+        e.stopPropagation();
+        callbacksRef.current.onSelectCategory('recent');
+        return;
+      }
+
+      if (key === 'Enter' || key === 'Select' || key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (Date.now() - openedAtRef.current < 160) return;
+        const selected = channelsRef.current[cursorRef.current];
+        if (selected) {
+          callbacksRef.current.onSelectChannel(selected);
+          callbacksRef.current.onClose();
+        }
       }
     };
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => {
-      window.clearTimeout(timer);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [open, onClose, onPrevCategory, onNextCategory]);
+  }, [open]);
 
   if (!open) return null;
 
-  const activeIdx = activeChannel
-    ? channels.findIndex((c) => c.id === activeChannel.id) + 1
-    : 0;
+  const total = channels.length;
+  const safeCursor = total > 0 ? Math.min(cursorIndex, total - 1) : 0;
+  const totalHeight = total * ROW_HEIGHT;
+  const startIndex = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+  const endIndex = Math.min(
+    total - 1,
+    Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + OVERSCAN
+  );
+
+  const visibleItems: Array<{ channel: Channel; index: number }> = [];
+  for (let i = startIndex; i <= endIndex; i++) {
+    const ch = channels[i];
+    if (ch) visibleItems.push({ channel: ch, index: i });
+  }
 
   return (
     <div
-      className="fixed inset-0 z-[125] bg-black/35 flex items-center justify-end p-2.5 sm:p-5"
+      data-no-autoscroll="true"
+      className="fixed inset-0 z-[125] bg-black/25 flex items-center justify-start p-3 sm:p-5"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -112,137 +356,156 @@ export function SatelliteChannelDrawer({
       <div
         dir="ltr"
         onClick={(e) => e.stopPropagation()}
-        className="w-[min(360px,90vw)] h-[min(88dvh,640px)] rounded-3xl border border-white/30 bg-gradient-to-b from-[#6F3878]/95 via-[#263C74]/95 to-[#0D568C]/95 shadow-2xl overflow-hidden flex flex-col"
+        className="w-[410px] max-w-[90vw] h-[92dvh] rounded-[28px] border border-white/35 bg-gradient-to-br from-[#A14B85]/92 via-[#385792]/92 to-[#0A7CB0]/94 flex flex-col overflow-hidden"
       >
-        {/* Header: Arrows + Category + Close */}
-        <div className="px-3 pt-3 pb-2 flex items-center justify-between gap-2 shrink-0">
+        {/* Header: Left Arrow | Centered Category Name | Right Arrow (exact reference match) */}
+        <div className="px-5 pt-4 pb-3 flex items-center justify-between gap-3 shrink-0">
           <button
             type="button"
+            tabIndex={-1}
             onClick={onPrevCategory}
             aria-label="بەشی پێشوو"
-            className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors shrink-0 tv-focusable"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-white/95 hover:bg-white/15 shrink-0"
           >
-            <span aria-hidden="true" className="text-xs">◀</span>
+            <span aria-hidden="true" className="text-lg leading-none">◀</span>
           </button>
+
           <button
             type="button"
+            tabIndex={-1}
             onClick={onOpenCategories}
-            className="min-w-0 flex-1 text-center text-base font-extrabold text-white truncate hover:text-[#FACC15] transition-colors tv-focusable rounded-lg py-0.5"
+            className="min-w-0 flex-1 text-center text-xl font-extrabold text-white truncate hover:text-[#FACC15]"
           >
             {categoryLabel}
           </button>
+
           <button
             type="button"
+            tabIndex={-1}
             onClick={onNextCategory}
             aria-label="بەشی دواتر"
-            className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors shrink-0 tv-focusable"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-white/95 hover:bg-white/15 shrink-0"
           >
-            <span aria-hidden="true" className="text-xs">▶</span>
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="داخستن"
-            className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors shrink-0 tv-focusable"
-          >
-            <X className="w-4 h-4" />
+            <span aria-hidden="true" className="text-lg leading-none">▶</span>
           </button>
         </div>
 
-        {/* Quick Category Action Row */}
-        <div className="px-3 pb-2 flex items-center justify-between gap-2 border-b border-white/15 shrink-0">
+        {/* 4 Colored Remote-Dot Pill Bar (exact reference match) */}
+        <div className="px-3.5 pb-3 grid grid-cols-4 gap-1.5 shrink-0">
           <button
             type="button"
+            tabIndex={-1}
             onClick={onOpenCategories}
-            className="px-3 py-1 rounded-full border border-white/25 bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1.5 transition-colors tv-focusable"
+            className="px-1.5 py-1.5 rounded-full border border-white/25 bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold flex items-center justify-center gap-1 whitespace-nowrap"
           >
-            <span className="w-2 h-2 rounded-full bg-[#EF4444] shrink-0" aria-hidden="true" />
+            <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0" aria-hidden="true" />
             <span>بەشەکان</span>
           </button>
-          <span className="text-[11px] text-white/75 font-medium" dir="rtl">
-            OK بۆ گۆڕین · Back بۆ داخستن
-          </span>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={() => onSelectCategory('all')}
+            className={`px-1.5 py-1.5 rounded-full border text-white text-[11px] font-bold flex items-center justify-center gap-1 whitespace-nowrap ${
+              categoryId === 'all'
+                ? 'border-white/55 bg-white/22'
+                : 'border-white/25 bg-white/10 hover:bg-white/20'
+            }`}
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" aria-hidden="true" />
+            <span>هەموو</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={() => onSelectCategory('recent')}
+            className={`px-1.5 py-1.5 rounded-full border text-white text-[11px] font-bold flex items-center justify-center gap-1 whitespace-nowrap ${
+              categoryId === 'recent'
+                ? 'border-white/55 bg-white/22'
+                : 'border-white/25 bg-white/10 hover:bg-white/20'
+            }`}
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-[#FACC15] shrink-0" aria-hidden="true" />
+            <span>دوایین</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={onClose}
+            className="px-1.5 py-1.5 rounded-full border border-white/25 bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold flex items-center justify-center gap-1 whitespace-nowrap"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0" aria-hidden="true" />
+            <span>داخستن</span>
+          </button>
         </div>
 
-        {/* Scrollable Channel Capsule Rows */}
+        {/* Virtualized Zero-Lag Capsule Channel Rows */}
         <div
           ref={listRef}
-          className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2 space-y-1.5 no-scrollbar"
+          onScroll={(e) => {
+            setScrollTop(e.currentTarget.scrollTop);
+          }}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar relative"
+          style={{ scrollBehavior: 'auto' }}
         >
-          {channels.length === 0 ? (
-            <div className="py-12 px-4 text-center text-sm text-white/80">
+          {total === 0 ? (
+            <div className="py-16 px-4 text-center text-sm text-white/85">
               هیچ کەناڵێک لەم بەشەدا نییە.
             </div>
           ) : (
-            channels.map((ch) => {
-              const isActive = activeChannel?.id === ch.id;
-              return (
-                <button
-                  key={ch.id}
-                  ref={isActive ? activeBtnRef : null}
-                  data-ch-row="true"
-                  type="button"
-                  onClick={() => {
-                    onSelectChannel(ch);
-                    onClose();
+            <div className="relative w-full" style={{ height: totalHeight }}>
+              {visibleItems.map(({ channel, index }) => (
+                <DrawerChannelRow
+                  key={channel.id}
+                  channel={channel}
+                  index={index}
+                  isActive={activeChannel?.id === channel.id}
+                  isCursor={index === safeCursor}
+                  onHover={(i) => {
+                    cursorRef.current = i;
+                    setCursorIndex(i);
                   }}
-                  className={`w-full min-h-[48px] rounded-2xl px-3 py-1.5 flex items-center gap-2.5 text-left transition-all tv-focusable ${
-                    isActive
-                      ? 'border-2 border-white bg-white/25 shadow-lg'
-                      : 'border border-white/15 bg-white/10 hover:bg-white/20'
-                  }`}
-                >
-                  <span className="w-10 text-xs font-mono-nums font-bold text-white/90 shrink-0">
-                    {String(ch.number).padStart(4, '0')}
-                  </span>
-                  <ChannelLogo src={ch.logo_url} name={ch.name} size="sm" />
-                  <div className="min-w-0 flex-1">
-                    <div
-                      className={`text-sm font-bold truncate ${
-                        isActive ? 'text-[#FACC15]' : 'text-white'
-                      }`}
-                    >
-                      {ch.name}
-                    </div>
-                    <div className="text-[10px] text-white/70 truncate">
-                      {ch.quality} · {categoryMap.get(ch.category_id) || 'کوردی'}
-                    </div>
-                  </div>
-                </button>
-              );
-            })
+                  onTap={(ch) => {
+                    callbacksRef.current.onSelectChannel(ch);
+                    callbacksRef.current.onClose();
+                  }}
+                />
+              ))}
+            </div>
           )}
         </div>
 
-        {/* Footer with Index + Live S/Q Signal Bars */}
-        <div className="px-3.5 py-2.5 border-t border-white/15 bg-black/20 shrink-0 space-y-1.5">
-          <div className="text-xs font-semibold text-white/90 truncate">
+        {/* Footer: Category | Index + Live S/Q Bars (exact reference match) */}
+        <div className="px-4 pt-2.5 pb-3.5 shrink-0 space-y-1.5">
+          <div className="text-[14px] font-semibold text-white/95 truncate">
             {categoryLabel}{' '}
-            <span className="font-mono-nums text-white/75">
-              | {activeIdx > 0 ? activeIdx : 0}/{channels.length}
+            <span className="font-mono-nums text-white/85">
+              | {total > 0 ? safeCursor + 1 : 0}/{total}
             </span>
           </div>
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-[11px] font-mono-nums">
-              <span className="w-3 font-extrabold text-white">S</span>
-              <div className="flex-1 h-2 rounded-full bg-white/15 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-[#FACC15] transition-all duration-300"
-                  style={{ width: `${signalStrength}%` }}
-                />
-              </div>
-              <span className="w-8 text-right font-bold text-white/95">{signalStrength}%</span>
+
+          <div className="flex items-center gap-3 text-[13px] font-mono-nums">
+            <span className="w-3.5 font-extrabold text-white">S</span>
+            <div className="flex-1 h-2.5 rounded-full bg-white/20 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#FACC15]"
+                style={{ width: `${signalStrength}%` }}
+              />
             </div>
-            <div className="flex items-center gap-2 text-[11px] font-mono-nums">
-              <span className="w-3 font-extrabold text-white">Q</span>
-              <div className="flex-1 h-2 rounded-full bg-white/15 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-[#22C55E] transition-all duration-300"
-                  style={{ width: `${signalQuality}%` }}
-                />
-              </div>
-              <span className="w-8 text-right font-bold text-white/95">{signalQuality}%</span>
+            <span className="w-10 text-right font-bold text-white/95">{signalStrength}%</span>
+          </div>
+
+          <div className="flex items-center gap-3 text-[13px] font-mono-nums">
+            <span className="w-3.5 font-extrabold text-white">Q</span>
+            <div className="flex-1 h-2.5 rounded-full bg-white/20 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#22C55E]"
+                style={{ width: `${signalQuality}%` }}
+              />
             </div>
+            <span className="w-10 text-right font-bold text-white/95">{signalQuality}%</span>
           </div>
         </div>
       </div>

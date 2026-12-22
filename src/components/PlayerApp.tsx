@@ -300,7 +300,8 @@ export function PlayerApp({
   useEffect(() => {
     const handleFocusIn = (e: FocusEvent) => {
       const el = e.target as HTMLElement | null;
-      if (el && el.classList.contains('tv-focusable')) {
+      if (!el || el.closest('[data-no-autoscroll="true"]')) return;
+      if (el.classList.contains('tv-focusable')) {
         el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       }
     };
@@ -1579,8 +1580,8 @@ export function PlayerApp({
         open={showFullscreenList && isVideoFullscreen}
         channels={filteredChannels.length > 0 ? filteredChannels : liveList}
         activeChannel={activeChannel}
+        categoryId={selectedCategoryId}
         categoryLabel={activeCategoryLabel}
-        categoryMap={categoryMap}
         signalStrength={liveSignal.strength}
         signalQuality={liveSignal.quality}
         onSelectChannel={(ch) => {
@@ -1588,6 +1589,10 @@ export function PlayerApp({
           const idx = pool.findIndex((c) => c.id === ch.id);
           if (idx >= 0) setFocusedIndex(idx);
           selectChannel(ch);
+        }}
+        onSelectCategory={(id) => {
+          setSelectedCategoryId(id);
+          setFocusedIndex(0);
         }}
         onPrevCategory={() => cycleCategory(-1)}
         onNextCategory={() => cycleCategory(1)}

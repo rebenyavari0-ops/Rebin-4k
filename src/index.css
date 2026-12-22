@@ -62,6 +62,7 @@ html.tv-mode,
 html.tv-mode body {
   overflow: hidden;
   height: 100dvh;
+  scroll-behavior: auto;
 }
 
 html.tv-mode ::-webkit-scrollbar {
