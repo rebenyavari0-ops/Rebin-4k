@@ -27,6 +27,7 @@ import {
 import { ChannelLogo } from './ChannelLogo.tsx';
 import { VideoPlayer } from './VideoPlayer.tsx';
 import { SatelliteCategoryModal, type SatelliteCategoryItem } from './SatelliteCategoryModal.tsx';
+import { SatelliteChannelDrawer } from './SatelliteChannelDrawer.tsx';
 
 interface PlayerAppProps {
   categories: Category[];
@@ -71,6 +72,7 @@ export function PlayerApp({
   const [isVideoFullscreen, setIsVideoFullscreen] = useState(false);
   const [fullscreenSignal, setFullscreenSignal] = useState(0);
   const [showCategoryModal, setShowCategoryModal] = useState(false);
+  const [showFullscreenList, setShowFullscreenList] = useState(false);
   const [liveSignal, setLiveSignal] = useState<{ strength: number; quality: number }>({
     strength: 0,
     quality: 0,
@@ -79,6 +81,13 @@ export function PlayerApp({
     setLiveSignal((prev) =>
       prev.strength === strength && prev.quality === quality ? prev : { strength, quality }
     );
+  }, []);
+  const handleFullscreenChange = useCallback((fs: boolean) => {
+    setIsVideoFullscreen(fs);
+    if (!fs) setShowFullscreenList(false);
+  }, []);
+  const openFullscreenChannelList = useCallback(() => {
+    setShowFullscreenList(true);
   }, []);
   const isAndroidTv = useMemo(
     () => typeof navigator !== 'undefined' && navigator.userAgent.includes('Rebin4K-AndroidTV'),
@@ -424,11 +433,15 @@ export function PlayerApp({
 
     win.__rebinStepChannel = (delta: number) => stepChannel(delta);
     win.__rebinHandleBack = () => {
-      if (win.__rebinExitFullscreen?.()) return true;
       if (showCategoryModal) {
         setShowCategoryModal(false);
         return true;
       }
+      if (showFullscreenList) {
+        setShowFullscreenList(false);
+        return true;
+      }
+      if (win.__rebinExitFullscreen?.()) return true;
       if (showInstallModal) {
         setShowInstallModal(false);
         return true;
@@ -456,7 +469,7 @@ export function PlayerApp({
       delete win.__rebinStepChannel;
       delete win.__rebinHandleBack;
     };
-  }, [section, isVideoFullscreen, showCategoryModal, showInstallModal, showRemotePad, searchQuery, stepChannel]);
+  }, [section, isVideoFullscreen, showCategoryModal, showFullscreenList, showInstallModal, showRemotePad, searchQuery, stepChannel]);
 
   const navItems: Array<{ id: PlayerSection; label: string }> = [
     { id: 'home', label: 'سەرەکی' },
@@ -1209,8 +1222,10 @@ export function PlayerApp({
                 onToggleFavorite={toggleFavorite}
                 onPrevChannel={() => stepChannel(-1)}
                 onNextChannel={() => stepChannel(1)}
-                onFullscreenChange={setIsVideoFullscreen}
+                onFullscreenChange={handleFullscreenChange}
                 onSignalUpdate={handleSignalUpdate}
+                onOpenChannelList={openFullscreenChannelList}
+                isChannelListOpen={showFullscreenList || showCategoryModal}
                 fullscreenSignal={fullscreenSignal}
               />
 
@@ -1278,7 +1293,10 @@ export function PlayerApp({
                     onToggleFavorite={toggleFavorite}
                     onPrevChannel={() => stepChannel(-1)}
                     onNextChannel={() => stepChannel(1)}
-                    onFullscreenChange={setIsVideoFullscreen}
+                    onFullscreenChange={handleFullscreenChange}
+                    onSignalUpdate={handleSignalUpdate}
+                    onOpenChannelList={openFullscreenChannelList}
+                    isChannelListOpen={showFullscreenList || showCategoryModal}
                     fullscreenSignal={fullscreenSignal}
                   />
                 </div>
@@ -1555,6 +1573,27 @@ export function PlayerApp({
           </div>
         </div>
       )}
+
+      {/* Fullscreen Floating Satellite Channel List Drawer (OK button on TV / tap button on mobile) */}
+      <SatelliteChannelDrawer
+        open={showFullscreenList && isVideoFullscreen}
+        channels={filteredChannels.length > 0 ? filteredChannels : liveList}
+        activeChannel={activeChannel}
+        categoryLabel={activeCategoryLabel}
+        categoryMap={categoryMap}
+        signalStrength={liveSignal.strength}
+        signalQuality={liveSignal.quality}
+        onSelectChannel={(ch) => {
+          const pool = filteredChannels.length > 0 ? filteredChannels : liveList;
+          const idx = pool.findIndex((c) => c.id === ch.id);
+          if (idx >= 0) setFocusedIndex(idx);
+          selectChannel(ch);
+        }}
+        onPrevCategory={() => cycleCategory(-1)}
+        onNextCategory={() => cycleCategory(1)}
+        onOpenCategories={() => setShowCategoryModal(true)}
+        onClose={() => setShowFullscreenList(false)}
+      />
 
       {/* Satellite Receiver Category Picker Modal (matches IMG_5986) */}
       <SatelliteCategoryModal

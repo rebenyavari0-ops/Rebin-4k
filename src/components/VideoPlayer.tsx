@@ -3,6 +3,7 @@ import Hls from 'hls.js';
 import {
   ChevronDown,
   ChevronUp,
+  List,
   Maximize2,
   Minimize2,
   Pause,
@@ -35,6 +36,8 @@ interface VideoPlayerProps {
   onNextChannel?: () => void;
   onFullscreenChange?: (isFullscreen: boolean) => void;
   onSignalUpdate?: (strength: number, quality: number) => void;
+  onOpenChannelList?: () => void;
+  isChannelListOpen?: boolean;
   fullscreenSignal?: number;
   compact?: boolean;
 }
@@ -99,6 +102,8 @@ export function VideoPlayer({
   onNextChannel,
   onFullscreenChange,
   onSignalUpdate,
+  onOpenChannelList,
+  isChannelListOpen = false,
   fullscreenSignal = 0,
   compact = false,
 }: VideoPlayerProps) {
@@ -109,6 +114,7 @@ export function VideoPlayer({
   const userMutedRef = useRef(false);
   const userPausedRef = useRef(false);
   const autoMutedRef = useRef(false);
+  const enteredFullscreenAtRef = useRef(0);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -920,12 +926,25 @@ export function VideoPlayer({
 
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    enteredFullscreenAtRef.current = Date.now();
+    (document.activeElement as HTMLElement | null)?.blur?.();
 
     const onKeyDown = (e: KeyboardEvent) => {
+      // Let the floating channel list drawer or category modal handle all keys while open
+      if (isChannelListOpen) return;
+
       if (e.key === 'Escape' || e.key === 'Backspace') {
         e.preventDefault();
         setCssFullscreen(false);
         setIsFullscreen(false);
+      } else if ((e.key === 'Enter' || e.key === 'Select') && onOpenChannelList) {
+        if (Date.now() - enteredFullscreenAtRef.current < 450) return;
+        const activeEl = document.activeElement as HTMLElement | null;
+        // If user is just watching fullscreen (not pressing a specific toolbar button), OK opens the channel list!
+        if (!activeEl || !activeEl.closest('[data-player-controls="true"]')) {
+          e.preventDefault();
+          onOpenChannelList();
+        }
       } else if (e.key === 'ArrowUp' && onPrevChannel) {
         e.preventDefault();
         onPrevChannel();
@@ -945,7 +964,7 @@ export function VideoPlayer({
       delete win.__rebinExitFullscreen;
       delete win.__rebinTogglePlay;
     };
-  }, [cssFullscreen, onFullscreenChange, onPrevChannel, onNextChannel]);
+  }, [cssFullscreen, isChannelListOpen, onOpenChannelList, onFullscreenChange, onPrevChannel, onNextChannel]);
 
   const toggleFullscreen = () => {
     const el = containerRef.current;
@@ -1168,7 +1187,7 @@ export function VideoPlayer({
         }`}
       >
         {/* Slim Player Controls Row */}
-        <div className="flex items-center justify-between gap-2 px-1">
+        <div data-player-controls="true" className="flex items-center justify-between gap-2 px-1">
           <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
@@ -1178,6 +1197,18 @@ export function VideoPlayer({
             >
               {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
             </button>
+
+            {onOpenChannelList && activeFullscreen && (
+              <button
+                type="button"
+                onClick={onOpenChannelList}
+                className="min-h-[36px] sm:min-h-[38px] px-3 rounded-xl bg-[#123A7A]/95 border border-[#FACC15]/70 text-white text-xs font-bold flex items-center gap-1.5 hover:bg-[#0B468C] transition-colors shadow-lg whitespace-nowrap shrink-0 tv-focusable"
+                aria-label="لیستی کەناڵەکان"
+              >
+                <List className="w-4 h-4 text-[#FACC15]" />
+                <span>لیستی کەناڵەکان</span>
+              </button>
+            )}
 
             {onPrevChannel && (
               <button

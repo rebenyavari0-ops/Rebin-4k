@@ -69,7 +69,7 @@ export function SatelliteCategoryModal({
 
   return (
     <div
-      className="fixed inset-0 z-[130] bg-black/70 flex items-center justify-center p-3 sm:p-6"
+      className="fixed inset-0 z-[135] bg-black/70 flex items-center justify-center p-3 sm:p-6"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
