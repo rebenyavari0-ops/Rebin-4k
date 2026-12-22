@@ -67,6 +67,12 @@ export function PlayerApp({
   const didAutoFullscreenRef = useRef(false);
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [recentIds, setRecentIds] = useState<string[]>(() => loadJsonStorage<string[]>(RECENT_KEY, []));
+  const [numInput, setNumInput] = useState('');
+  const [numNotFound, setNumNotFound] = useState(false);
+  const numInputRef = useRef('');
+  const numTimerRef = useRef(0);
+  const liveListRef = useRef<Channel[]>([]);
+  const selectChannelRef = useRef<(ch: Channel) => void>(() => {});
 
   const isAndroidTv = useMemo(
     () => typeof navigator !== 'undefined' && navigator.userAgent.includes('Rebin4K-AndroidTV'),
@@ -158,6 +164,103 @@ export function PlayerApp({
     () => channels.filter((c) => c.stream_type === 'live'),
     [channels]
   );
+
+  liveListRef.current = liveList;
+  selectChannelRef.current = selectChannel;
+
+  // Classic Satellite Receiver Numeric Channel Zapping (press 1, 12, etc. on TV remote to jump straight to that channel)
+  useEffect(() => {
+    const clearNumTimer = () => {
+      if (numTimerRef.current) {
+        window.clearTimeout(numTimerRef.current);
+        numTimerRef.current = 0;
+      }
+    };
+
+    const resetDial = () => {
+      clearNumTimer();
+      numInputRef.current = '';
+      setNumInput('');
+    };
+
+    const commitDial = () => {
+      const raw = numInputRef.current;
+      if (!raw) return;
+      const targetNum = Number(raw);
+      clearNumTimer();
+      numInputRef.current = '';
+
+      const list = liveListRef.current;
+      const foundIdx = list.findIndex((c) => c.number === targetNum);
+      if (foundIdx >= 0) {
+        const targetChannel = list[foundIdx];
+        setNumInput('');
+        setNumNotFound(false);
+        setSelectedCategoryId((cur) => {
+          if (cur === 'all') return cur;
+          return cur === targetChannel.category_id ? cur : 'all';
+        });
+        setFocusedIndex(foundIdx);
+        setShowCategoryModal(false);
+        setShowFullscreenList(false);
+        selectChannelRef.current(targetChannel);
+      } else {
+        setNumNotFound(true);
+        numTimerRef.current = window.setTimeout(() => {
+          setNumInput('');
+          setNumNotFound(false);
+        }, 900);
+      }
+    };
+
+    const extractDigit = (e: KeyboardEvent): string | null => {
+      if (e.key >= '0' && e.key <= '9') return e.key;
+      if (e.keyCode >= 48 && e.keyCode <= 57) return String(e.keyCode - 48);
+      if (e.keyCode >= 96 && e.keyCode <= 105) return String(e.keyCode - 96);
+      return null;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+
+      const digit = extractDigit(e);
+      if (digit !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        setNumNotFound(false);
+        const next = (numInputRef.current + digit).slice(-4);
+        numInputRef.current = next;
+        setNumInput(next);
+        clearNumTimer();
+        numTimerRef.current = window.setTimeout(commitDial, 950);
+        return;
+      }
+
+      if (numInputRef.current.length > 0) {
+        if (e.key === 'Enter' || e.key === 'Select') {
+          e.preventDefault();
+          e.stopPropagation();
+          commitDial();
+          return;
+        }
+        if (e.key === 'Escape' || e.key === 'Backspace') {
+          e.preventDefault();
+          e.stopPropagation();
+          resetDial();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      clearNumTimer();
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, []);
 
   const recentChannels = useMemo(
     () =>
@@ -958,6 +1061,37 @@ export function PlayerApp({
         onOpenCategories={() => setShowCategoryModal(true)}
         onClose={() => setShowFullscreenList(false)}
       />
+
+      {/* Classic Satellite Numeric Channel Zap OSD (Top-Right) */}
+      {numInput && (() => {
+        const numVal = Number(numInput);
+        const preview = liveList.find((c) => c.number === numVal);
+        return (
+          <div
+            dir="ltr"
+            className="fixed top-4 right-4 sm:top-6 sm:right-6 z-[140] pointer-events-none rounded-2xl border-2 border-[#FACC15] bg-[#09205E]/95 px-4 py-2.5 flex items-center gap-3 shadow-2xl min-w-[140px]"
+          >
+            <span className="px-2.5 py-1 rounded-lg bg-[#FACC15] text-[#081226] text-2xl sm:text-3xl font-mono-nums font-extrabold leading-none">
+              {numInput}
+            </span>
+            <div className="min-w-0 max-w-[200px]">
+              {numNotFound ? (
+                <div className="text-xs sm:text-sm font-bold text-[#FCA5A5] truncate" dir="rtl">
+                  کەناڵ نەدۆزرایەوە
+                </div>
+              ) : preview ? (
+                <div className="text-sm sm:text-base font-bold text-white truncate">
+                  {preview.name}
+                </div>
+              ) : (
+                <div className="text-xs font-medium text-white/75" dir="rtl">
+                  ...
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Satellite Receiver Category Picker Modal (matches IMG_5986) */}
       <SatelliteCategoryModal
