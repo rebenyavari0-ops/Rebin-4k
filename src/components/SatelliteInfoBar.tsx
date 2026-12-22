@@ -196,11 +196,11 @@ export function SatelliteInfoBar({ channel, meta, compact = false }: SatelliteIn
   return (
     <div
       dir="ltr"
-      className={`w-full border border-white/20 bg-gradient-to-r from-[#242068] via-[#123A7A] to-[#0B468C] shadow-2xl ${
-        compact ? 'rounded-xl px-2.5 py-2' : 'rounded-2xl px-3.5 py-2.5 sm:px-5 sm:py-3'
+      className={`w-full overflow-hidden border border-white/20 bg-gradient-to-r from-[#242068] via-[#123A7A] to-[#0B468C] shadow-2xl ${
+        compact ? 'rounded-xl px-2.5 py-2' : 'rounded-2xl px-3 py-2 sm:px-4 sm:py-2.5'
       }`}
     >
-      <div className={`flex items-center ${compact ? 'gap-2' : 'gap-3 sm:gap-4'}`}>
+      <div className={`flex items-center ${compact ? 'gap-2' : 'gap-2.5 sm:gap-3.5'}`}>
         {/* Channel Number Box (Bright Satellite Gold) */}
         <div
           className={`shrink-0 flex items-center justify-center rounded-xl bg-[#FACC15] text-[#09090B] font-extrabold font-mono-nums shadow-md ${
@@ -265,7 +265,7 @@ export function SatelliteInfoBar({ channel, meta, compact = false }: SatelliteIn
         <div className={`shrink-0 flex flex-col items-end ${compact ? 'gap-1' : 'gap-1.5'}`}>
           <div className="flex items-center gap-2">
             {!compact && (
-              <div className="flex flex-col gap-1 min-w-[92px] sm:min-w-[116px]">
+              <div className="flex flex-col gap-1 min-w-[82px] sm:min-w-[104px]">
                 {/* S (Strength) Bar */}
                 <div className="flex items-center gap-1.5 text-[10px] sm:text-xs font-mono-nums">
                   <span className="font-extrabold text-[#FACC15] w-3">S</span>
