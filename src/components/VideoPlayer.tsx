@@ -147,11 +147,11 @@ export function VideoPlayer({
   const defaultFlags = {
     id: activeChannelId,
     useProxy: cachedMode === 'native-proxy' || cachedMode === 'hls-proxy',
-    bypassProxy: cachedMode === 'native-direct' || (!cachedMode && isAndroidTvWebView),
+    bypassProxy: cachedMode === 'native-direct',
     forceNative:
       cachedMode === 'native-direct' ||
       cachedMode === 'native-proxy' ||
-      (!cachedMode && (isAndroidTvWebView || isIosDevice)),
+      (!cachedMode && isIosDevice),
     forceHls: cachedMode === 'hls-direct' || cachedMode === 'hls-proxy',
     disableXtreamHls: false,
     triedProxy: cachedMode === 'hls-proxy',
@@ -297,7 +297,7 @@ export function VideoPlayer({
       isAndroidTvWebView || isIosDevice || video.canPlayType('application/vnd.apple.mpegurl') !== '';
 
     const shouldUseHlsJs =
-      (forceHls || (!forceNative && !(isAndroidTvWebView || isIosDevice))) &&
+      (forceHls || (!forceNative && !isIosDevice)) &&
       !isDirectVideoExt &&
       (hasM3u8Indicator || channel.stream_type === 'live') &&
       Hls.isSupported();
@@ -367,29 +367,13 @@ export function VideoPlayer({
       return false;
     };
 
-    const tryHlsFallback = (): boolean => {
-      if (!Hls.isSupported() || isDirectVideoExt) return false;
-      // On TV / iPhone, if native direct fails (e.g. UA blocked or CORS/format quirk),
-      // jump straight to hls.js via fast proxy (which uses Chrome/VLC UA + playlist cache).
-      if (!triedProxy) {
-        updateChannelFlags(() => ({
-          forceNative: false,
-          forceHls: true,
-          bypassProxy: false,
-          useProxy: true,
-          triedProxy: true,
-        }));
-        return true;
-      }
-      return false;
-    };
-
     if (shouldUseHlsJs) {
       let mediaRecoveryAttempts = 0;
       let networkRetryAttempts = 0;
 
-      // Fast startup + crisp adaptive HD/4K upgrade.
-      // Disable Web Worker inside Android TV WebView to prevent worker crashes/freezes on low-RAM TVs.
+      // Fast adaptive startup on TV & mobile:
+      // biased toward crisp HD/1080p when bandwidth allows, WITHOUT locking auto-downgrade
+      // so channels never stall or falsely error on slower TV Wi-Fi.
       const hls = new Hls({
         enableWorker: !isAndroidTvWebView,
         enableSoftwareAES: true,
@@ -397,20 +381,20 @@ export function VideoPlayer({
         startLevel: -1,
         startFragPrefetch: true,
         capLevelToPlayerSize: false,
-        abrEwmaDefaultEstimate: isAndroidTvWebView ? 6000000 : 4000000,
-        abrBandWidthFactor: 0.95,
-        abrBandWidthUpFactor: 0.9,
+        abrEwmaDefaultEstimate: isAndroidTvWebView ? 3500000 : 3000000,
+        abrBandWidthFactor: 0.9,
+        abrBandWidthUpFactor: 0.85,
         maxBufferLength: isAndroidTvWebView ? 10 : 12,
         maxMaxBufferLength: isAndroidTvWebView ? 20 : 24,
         maxBufferSize: isAndroidTvWebView ? 24 * 1000 * 1000 : 60 * 1000 * 1000,
         backBufferLength: isAndroidTvWebView ? 10 : 15,
-        manifestLoadingTimeOut: 4500,
+        manifestLoadingTimeOut: 6000,
         manifestLoadingMaxRetry: 1,
         manifestLoadingRetryDelay: 250,
-        levelLoadingTimeOut: 4500,
-        levelLoadingMaxRetry: 0,
+        levelLoadingTimeOut: 6000,
+        levelLoadingMaxRetry: 1,
         levelLoadingRetryDelay: 250,
-        fragLoadingTimeOut: 7000,
+        fragLoadingTimeOut: 8000,
         fragLoadingMaxRetry: 2,
         fragLoadingRetryDelay: 300,
       });
@@ -418,27 +402,7 @@ export function VideoPlayer({
       hls.loadSource(resolvedUrl);
       hls.attachMedia(video);
 
-      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
-        if (data.levels && data.levels.length > 1) {
-          let bestIdx = 0;
-          let bestScore = -1;
-          data.levels.forEach((lvl, idx) => {
-            const pixels = (lvl.width || 0) * (lvl.height || 0);
-            const score = pixels > 0 ? pixels * 1000000 + (lvl.bitrate || 0) : lvl.bitrate || 0;
-            if (score > bestScore) {
-              bestScore = score;
-              bestIdx = idx;
-            }
-          });
-          const best = data.levels[bestIdx];
-          const isUltraHeavy = (best?.height || 0) > 1080 || (best?.bitrate || 0) > 6500000;
-          // Start immediately on crisp HD/1080p when reasonably sized;
-          // for ultra-heavy 4K streams, open fast and upgrade straight to 4K on the next chunk.
-          if (!isUltraHeavy) {
-            hls.startLevel = bestIdx;
-          }
-          hls.nextLevel = bestIdx;
-        }
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
         setIsLoading(false);
         recordWorkingMode();
         attemptPlay();
@@ -542,11 +506,38 @@ export function VideoPlayer({
       fallbackTriggered = true;
       clearWatchdog();
 
-      // 1. If direct native failed on TV/iOS (e.g. UA blocked or server prefers HLS proxy),
-      //    try hls.js via fast proxy immediately (handles Chrome/VLC UA + playlist caching).
-      if (!effectiveProxy && tryHlsFallback()) return;
+      // Mark the native direction that just failed so tryNativeFallback NEVER retries it twice
+      const nextTriedDirect = triedNativeDirect || !effectiveProxy;
+      const nextTriedProxy = triedNativeProxy || effectiveProxy;
+
+      // 1. On iOS/TV, if direct native failed and hls.js is supported, try hls-direct (HTTPS) or hls-proxy
+      if (!effectiveProxy && Hls.isSupported() && !isDirectVideoExt) {
+        if (!needsMixedContentProxy && !forceHls) {
+          updateChannelFlags(() => ({
+            forceNative: false,
+            forceHls: true,
+            bypassProxy: false,
+            useProxy: false,
+            triedNativeDirect: true,
+            triedNativeProxy: nextTriedProxy,
+          }));
+          return;
+        }
+        if (!triedProxy) {
+          updateChannelFlags(() => ({
+            forceNative: false,
+            forceHls: true,
+            bypassProxy: false,
+            useProxy: true,
+            triedProxy: true,
+            triedNativeDirect: true,
+            triedNativeProxy: nextTriedProxy,
+          }));
+          return;
+        }
+      }
       // 2. Try switching between direct native and proxied native at most once each
-      if (!effectiveProxy && !triedNativeProxy && canPlayNativeHls) {
+      if (!effectiveProxy && !nextTriedProxy && canPlayNativeHls) {
         updateChannelFlags(() => ({
           forceNative: true,
           forceHls: false,
@@ -557,22 +548,23 @@ export function VideoPlayer({
         }));
         return;
       }
-      if (effectiveProxy && isAndroidTvWebView && !triedNativeDirect) {
+      if (effectiveProxy && isAndroidTvWebView && !nextTriedDirect) {
         updateChannelFlags(() => ({
           forceNative: true,
           forceHls: false,
           bypassProxy: true,
           useProxy: false,
           triedNativeDirect: true,
+          triedNativeProxy: true,
         }));
         return;
       }
       if (!disableXtreamHls && xtreamHlsCandidate) {
         updateChannelFlags(() => ({
           disableXtreamHls: true,
-          forceNative: isAndroidTvWebView || isIosDevice,
+          forceNative: isIosDevice,
           forceHls: false,
-          bypassProxy: isAndroidTvWebView,
+          bypassProxy: false,
           useProxy: false,
           triedNativeDirect: false,
           triedNativeProxy: false,
@@ -1000,8 +992,8 @@ export function VideoPlayer({
                 if (activeChannelId) channelModeCacheRef.current.delete(activeChannelId);
                 updateChannelFlags(() => ({
                   useProxy: false,
-                  bypassProxy: isAndroidTvWebView,
-                  forceNative: isAndroidTvWebView || isIosDevice,
+                  bypassProxy: false,
+                  forceNative: isIosDevice,
                   forceHls: false,
                   disableXtreamHls: false,
                   triedProxy: false,

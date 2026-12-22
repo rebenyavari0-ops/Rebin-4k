@@ -4,14 +4,19 @@ import { safeFetchPublic } from './security.ts';
 const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024;
 const PLAYLIST_CACHE_TTL_MS = 2000;
 const PLAYLIST_CACHE_MAX = 120;
-const VLC_HOST_CACHE_MAX = 200;
+const UA_HOST_CACHE_MAX = 250;
 
+type UaProfile = 'player' | 'browser' | 'vlc';
+
+const PLAYER_USER_AGENT = 'Rebin4K-Player/1.0';
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const VLC_USER_AGENT = 'VLC/3.0.20 LibVLC/3.0.20';
 
+const UA_ORDER: UaProfile[] = ['player', 'browser', 'vlc'];
+
 const playlistCache = new Map<string, { body: string; expiresAt: number }>();
-const vlcPreferredHosts = new Set<string>();
+const hostPreferredUa = new Map<string, UaProfile>();
 
 function getCachedPlaylist(key: string): string | null {
   const hit = playlistCache.get(key);
@@ -31,13 +36,19 @@ function setCachedPlaylist(key: string, body: string): void {
   playlistCache.set(key, { body, expiresAt: Date.now() + PLAYLIST_CACHE_TTL_MS });
 }
 
-function rememberVlcHost(host: string): void {
+function rememberHostUa(host: string, profile: UaProfile): void {
   if (!host) return;
-  if (vlcPreferredHosts.size >= VLC_HOST_CACHE_MAX && !vlcPreferredHosts.has(host)) {
-    const oldest = vlcPreferredHosts.values().next().value;
-    if (oldest) vlcPreferredHosts.delete(oldest);
+  if (hostPreferredUa.size >= UA_HOST_CACHE_MAX && !hostPreferredUa.has(host)) {
+    const oldest = hostPreferredUa.keys().next().value;
+    if (oldest) hostPreferredUa.delete(oldest);
   }
-  vlcPreferredHosts.add(host);
+  hostPreferredUa.set(host, profile);
+}
+
+function getUaString(profile: UaProfile): string {
+  if (profile === 'vlc') return VLC_USER_AGENT;
+  if (profile === 'browser') return BROWSER_USER_AGENT;
+  return PLAYER_USER_AGENT;
 }
 
 function scoreStreamVariant(infLine: string): number {
@@ -158,16 +169,20 @@ export async function handleStreamProxyRequest(
       // handled by safeFetchPublic
     }
 
-    const preferVlc = Boolean(requestHost && vlcPreferredHosts.has(requestHost));
-    const buildHeaders = (useVlc: boolean, origin?: string): Record<string, string> => ({
-      'User-Agent': useVlc ? VLC_USER_AGENT : BROWSER_USER_AGENT,
+    const preferredUa = requestHost ? hostPreferredUa.get(requestHost) : undefined;
+    const candidates: UaProfile[] = preferredUa
+      ? [preferredUa, ...UA_ORDER.filter((u) => u !== preferredUa)]
+      : UA_ORDER;
+
+    const buildHeaders = (profile: UaProfile, origin?: string): Record<string, string> => ({
+      'User-Agent': getUaString(profile),
       Accept: '*/*',
-      ...(useVlc && origin ? { Referer: `${origin}/`, Origin: origin } : {}),
+      ...(profile === 'vlc' && origin ? { Referer: `${origin}/`, Origin: origin } : {}),
       ...(rangeHeader ? { Range: rangeHeader } : {}),
     });
 
     let fetched = await safeFetchPublic(rawUrl, {
-      headers: buildHeaders(preferVlc, requestOrigin),
+      headers: buildHeaders(candidates[0], requestOrigin),
       timeoutMs: 6000,
     });
 
@@ -177,20 +192,27 @@ export async function handleStreamProxyRequest(
       return;
     }
 
-    // Retry once with alternate User-Agent + Referer if upstream rejects (common on IPTV panels)
-    if (fetched.response.status === 403 || fetched.response.status === 406) {
-      await fetched.response.body?.cancel().catch(() => {});
+    if (fetched.response.ok || fetched.response.status === 206) {
+      if (requestHost) rememberHostUa(requestHost, candidates[0]);
+      rememberHostUa(fetched.finalUrl.host.toLowerCase(), candidates[0]);
+    } else if (fetched.response.status === 403 || fetched.response.status === 406) {
       const origin = buildUpstreamOrigin(fetched.finalUrl.href);
-      const retryWithVlc = !preferVlc;
-      const retryFetched = await safeFetchPublic(rawUrl, {
-        headers: buildHeaders(retryWithVlc, origin),
-        timeoutMs: 5000,
-      });
-      if (retryFetched) {
+      for (let i = 1; i < candidates.length; i += 1) {
+        const profile = candidates[i];
+        await fetched.response.body?.cancel().catch(() => {});
+        const retryFetched = await safeFetchPublic(rawUrl, {
+          headers: buildHeaders(profile, origin),
+          timeoutMs: 4500,
+        });
+        if (!retryFetched) break;
         fetched = retryFetched;
-        if (retryWithVlc && (retryFetched.response.ok || retryFetched.response.status === 206)) {
-          rememberVlcHost(fetched.finalUrl.host.toLowerCase());
-          if (requestHost) rememberVlcHost(requestHost);
+        if (retryFetched.response.ok || retryFetched.response.status === 206) {
+          if (requestHost) rememberHostUa(requestHost, profile);
+          rememberHostUa(retryFetched.finalUrl.host.toLowerCase(), profile);
+          break;
+        }
+        if (retryFetched.response.status !== 403 && retryFetched.response.status !== 406) {
+          break;
         }
       }
     }
