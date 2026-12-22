@@ -29,13 +29,36 @@ const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const SAFE_STREAM_URL_REGEX = /^https?:\/\/.+/i;
 
 export function cleanStreamUrlInput(raw: string): string {
-  const withoutInvisible = raw
-    .replace(/[\uFEFF\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '')
-    .trim()
-    .replace(/^["']+|["']+$/g, '');
-  const pipeIdx = withoutInvisible.indexOf('|');
-  const trimmed = (pipeIdx > 0 ? withoutInvisible.slice(0, pipeIdx) : withoutInvisible).trim();
-  return trimmed.slice(0, 1000);
+  const sanitized = raw.replace(/[\uFEFF\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '');
+  const lines = sanitized
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const picked =
+    lines.find((line) => /https?:\/\//i.test(line)) ||
+    lines[0] ||
+    '';
+
+  let candidate = picked.replace(/^["']+|["']+$/g, '').trim();
+  const embeddedMatch = candidate.match(/https?:\/\/[^\s"'<>]+/i);
+  if (embeddedMatch) {
+    candidate = embeddedMatch[0];
+  }
+  const pipeIdx = candidate.indexOf('|');
+  candidate = (pipeIdx > 0 ? candidate.slice(0, pipeIdx) : candidate).trim();
+
+  if (/^https?:\/\//i.test(candidate)) {
+    candidate = candidate
+      .replace(/^HTTPS:\/\//i, 'https://')
+      .replace(/^HTTP:\/\//i, 'http://');
+  } else if (
+    !/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate) &&
+    /^([a-z0-9-]+(\.[a-z0-9-]+)+|\d{1,3}(\.\d{1,3}){3})(:\d+)?(\/\S*)?$/i.test(candidate)
+  ) {
+    candidate = `http://${candidate}`;
+  }
+
+  return candidate.slice(0, 1000);
 }
 
 export function parseM3uClientFallback(content: string): Array<{

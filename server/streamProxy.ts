@@ -6,14 +6,15 @@ const PLAYLIST_CACHE_TTL_MS = 3000;
 const PLAYLIST_CACHE_MAX = 150;
 const UA_HOST_CACHE_MAX = 250;
 
-type UaProfile = 'player' | 'browser' | 'vlc';
+type UaProfile = 'player' | 'iptv' | 'browser' | 'vlc';
 
 const PLAYER_USER_AGENT = 'Rebin4K-Player/1.0';
+const IPTV_USER_AGENT = 'IPTVSmartersPlayer';
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const VLC_USER_AGENT = 'VLC/3.0.20 LibVLC/3.0.20';
 
-const UA_ORDER: UaProfile[] = ['player', 'browser', 'vlc'];
+const UA_ORDER: UaProfile[] = ['player', 'iptv', 'browser', 'vlc'];
 
 const playlistCache = new Map<string, { body: string; expiresAt: number }>();
 const hostPreferredUa = new Map<string, UaProfile>();
@@ -47,6 +48,7 @@ function rememberHostUa(host: string, profile: UaProfile): void {
 
 function getUaString(profile: UaProfile): string {
   if (profile === 'vlc') return VLC_USER_AGENT;
+  if (profile === 'iptv') return IPTV_USER_AGENT;
   if (profile === 'browser') return BROWSER_USER_AGENT;
   return PLAYER_USER_AGENT;
 }
@@ -194,10 +196,13 @@ export async function handleStreamProxyRequest(
       return;
     }
 
+    const shouldRetryStatus = (status: number) =>
+      status === 400 || status === 401 || status === 403 || status === 405 || status === 406;
+
     if (fetched.response.ok || fetched.response.status === 206) {
       if (requestHost) rememberHostUa(requestHost, candidates[0]);
       rememberHostUa(fetched.finalUrl.host.toLowerCase(), candidates[0]);
-    } else if (fetched.response.status === 403 || fetched.response.status === 406) {
+    } else if (shouldRetryStatus(fetched.response.status)) {
       const origin = buildUpstreamOrigin(fetched.finalUrl.href);
       for (let i = 1; i < candidates.length; i += 1) {
         const profile = candidates[i];
@@ -213,7 +218,7 @@ export async function handleStreamProxyRequest(
           rememberHostUa(retryFetched.finalUrl.host.toLowerCase(), profile);
           break;
         }
-        if (retryFetched.response.status !== 403 && retryFetched.response.status !== 406) {
+        if (!shouldRetryStatus(retryFetched.response.status)) {
           break;
         }
       }

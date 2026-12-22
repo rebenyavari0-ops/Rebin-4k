@@ -9,12 +9,19 @@ export interface ParsedPlaylistItem {
 }
 
 function stripInvisibleAndPipe(raw: string): string {
-  const cleaned = raw
+  let cleaned = raw
     .replace(/[\uFEFF\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '')
     .trim()
     .replace(/^["']+|["']+$/g, '');
   const pipeIdx = cleaned.indexOf('|');
-  return (pipeIdx > 0 ? cleaned.slice(0, pipeIdx) : cleaned).trim();
+  cleaned = (pipeIdx > 0 ? cleaned.slice(0, pipeIdx) : cleaned).trim();
+  if (/^https?:\/\//i.test(cleaned)) {
+    return cleaned.replace(/^HTTPS:\/\//i, (m) => m.toLowerCase()).replace(/^HTTP:\/\//i, (m) => m.toLowerCase());
+  }
+  if (/^([a-z0-9-]+(\.[a-z0-9-]+)+|\d{1,3}(\.\d{1,3}){3})(:\d+)?(\/\S*)?$/i.test(cleaned)) {
+    return `http://${cleaned}`;
+  }
+  return cleaned;
 }
 
 function extractM3uAttr(line: string, attrName: string): string {

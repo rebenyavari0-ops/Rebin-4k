@@ -155,14 +155,14 @@ export function PlayerApp({
     return map;
   }, [categories]);
 
-  const liveCategories = useMemo(
-    () => categories.filter((c) => c.type === 'live'),
-    [categories]
-  );
+  const liveList = useMemo(() => channels, [channels]);
 
-  const liveList = useMemo(
-    () => channels.filter((c) => c.stream_type === 'live'),
-    [channels]
+  const liveCategories = useMemo(
+    () =>
+      categories.filter(
+        (c) => c.type === 'live' || channels.some((ch) => ch.category_id === c.id)
+      ),
+    [categories, channels]
   );
 
   liveListRef.current = liveList;

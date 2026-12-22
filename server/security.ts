@@ -197,7 +197,7 @@ export async function safeFetchPublic(
   options: { headers?: Record<string, string>; timeoutMs?: number } = {}
 ): Promise<{ response: globalThis.Response; finalUrl: URL } | null> {
   let currentRaw = rawUrl;
-  for (let hop = 0; hop < 4; hop++) {
+  for (let hop = 0; hop < 6; hop++) {
     const safeUrl = await validatePublicOutboundUrl(currentRaw);
     if (!safeUrl) return null;
 
