@@ -32,10 +32,12 @@ import {
 } from '../firebase.ts';
 import {
   bulkImportChannelsToFirestore,
+  cleanStreamUrlInput,
   compressGalleryImageToDataUrl,
   deleteCategoryFromFirestore,
   deleteChannelFromFirestore,
   ensureDefaultCategoriesInFirestore,
+  parseM3uClientFallback,
   reorderChannelInFirestore,
   saveCategoryToFirestore,
   saveChannelToFirestore,
@@ -98,6 +100,10 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
   const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
   const [showChannelForm, setShowChannelForm] = useState(false);
   const [chNumber, setChNumber] = useState<string>('1');
+  const [streamTestState, setStreamTestState] = useState<{
+    status: 'idle' | 'testing' | 'ok' | 'error';
+    message: string;
+  }>({ status: 'idle', message: '' });
   const [chName, setChName] = useState('');
   const [chStreamUrl, setChStreamUrl] = useState('');
   const [chType, setChType] = useState<StreamType>('live');
@@ -324,6 +330,7 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
     setChDescription('');
     setChActive(true);
     setChannelFormError(null);
+    setStreamTestState({ status: 'idle', message: '' });
     setShowChannelForm(true);
   };
 
@@ -339,7 +346,59 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
     setChDescription(ch.description);
     setChActive(ch.is_active === 1);
     setChannelFormError(null);
+    setStreamTestState({ status: 'idle', message: '' });
     setShowChannelForm(true);
+  };
+
+  const handleTestStreamUrl = async () => {
+    const cleaned = cleanStreamUrlInput(chStreamUrl);
+    if (!/^https?:\/\/.+/i.test(cleaned)) {
+      setStreamTestState({
+        status: 'error',
+        message: 'تکایە بەستەرێکی دروست بنووسە کە بە http:// یان https:// دەست پێبکات.',
+      });
+      return;
+    }
+    setChStreamUrl(cleaned);
+    setStreamTestState({ status: 'testing', message: 'خەریکی تاقیکردنەوەی پەخشە...' });
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 7000);
+      const resp = await fetch(`/api/stream-proxy?url=${encodeURIComponent(cleaned)}`, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeout);
+      if (!resp.ok) {
+        setStreamTestState({
+          status: 'error',
+          message: `پەخش وەڵامی نەدایەوە (کۆدی ${resp.status}). ئەگەر لینکەکە لەسەر تیڤی کاردەکات، هەر دەتوانیت پاشەکەوتی بکەیت.`,
+        });
+        return;
+      }
+      const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+      void resp.body?.cancel().catch(() => {});
+      const formatLabel = ctype.includes('mpegurl') || cleaned.toLowerCase().includes('.m3u8')
+        ? 'HLS (.m3u8)'
+        : ctype.includes('mp2t') || cleaned.toLowerCase().endsWith('.ts')
+          ? 'MPEG-TS (.ts)'
+          : ctype.includes('mp4') || cleaned.toLowerCase().endsWith('.mp4')
+            ? 'MP4'
+            : ctype.includes('webm')
+              ? 'WebM'
+              : ctype.includes('audio')
+                ? 'Audio Stream'
+                : 'Stream';
+      setStreamTestState({
+        status: 'ok',
+        message: `پەخش چالاکە و خوێندرایەوە ✓ (${formatLabel})`,
+      });
+    } catch {
+      setStreamTestState({
+        status: 'error',
+        message: 'نەتوانرا لە سێرڤەرەوە تاقی بکرێتەوە (کاتی تەواوبوو یان هێڵ داخراوە). دەتوانیت پاشەکەوتی بکەیت و لەسەر تیڤی بیبینیت.',
+      });
+    }
   };
 
   const handleGalleryLogoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -469,43 +528,79 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
     if (!isAuthorizedAdmin || !firebaseUser) return;
     setM3uImporting(true);
     try {
-      const freshToken = await firebaseUser.getIdToken(false);
-      const resp = await fetch('/api/admin/fetch-m3u', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${freshToken}`,
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: JSON.stringify({
-          m3uUrl: m3uUrl.trim(),
-          m3uContent: m3uText.trim(),
-        }),
-      });
-      const data = (await resp.json()) as {
-        items?: Array<{
-          name: string;
-          streamUrl: string;
-          logoUrl: string;
-          groupTitle: string;
-          streamType: StreamType;
-        }>;
-        error?: string;
-      };
-      if (!resp.ok || !data.items) {
-        showToast(data.error || 'هاوردەکردن سەرکەوتوو نەبوو.');
+      const cleanedM3uUrl = cleanStreamUrlInput(m3uUrl);
+      const rawText = m3uText.trim();
+      let itemsToImport: Array<{
+        name: string;
+        streamUrl: string;
+        logoUrl: string;
+        groupTitle: string;
+        streamType: StreamType;
+      }> = [];
+      let truncated = false;
+      let totalFound = 0;
+
+      if (rawText) {
+        // Parse pasted M3U text directly in the browser so every format works immediately
+        const allItems = parseM3uClientFallback(rawText);
+        totalFound = allItems.length;
+        itemsToImport = allItems;
+      } else if (cleanedM3uUrl) {
+        const freshToken = await firebaseUser.getIdToken(false);
+        const resp = await fetch('/api/admin/fetch-m3u', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${freshToken}`,
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: JSON.stringify({
+            m3uUrl: cleanedM3uUrl,
+            m3uContent: '',
+          }),
+        });
+        const data = (await resp.json()) as {
+          items?: Array<{
+            name: string;
+            streamUrl: string;
+            logoUrl: string;
+            groupTitle: string;
+            streamType: StreamType;
+          }>;
+          totalFound?: number;
+          truncated?: boolean;
+          error?: string;
+        };
+        if (!resp.ok || !data.items) {
+          showToast(data.error || 'هاوردەکردن سەرکەوتوو نەبوو.');
+          return;
+        }
+        itemsToImport = data.items;
+        truncated = Boolean(data.truncated);
+        totalFound = data.totalFound || data.items.length;
+      } else {
+        showToast('تکایە بەستەری M3U یان ناوەڕۆکی M3U بنووسە.');
+        return;
+      }
+
+      if (itemsToImport.length === 0) {
+        showToast('هیچ کەناڵێکی دروست لە لیستی M3U نەدۆزرایەوە.');
         return;
       }
 
       const importedCount = await bulkImportChannelsToFirestore(
-        data.items,
+        itemsToImport,
         categories,
         channels.length
       );
       setM3uUrl('');
       setM3uText('');
-      showToast(`${importedCount} کەناڵ هاوردەکران و ڕاستەوخۆ هاوکاتکران.`);
+      showToast(
+        truncated
+          ? `${importedCount} لە ${totalFound} کەناڵ هاوردەکران و ڕاستەوخۆ هاوکاتکران.`
+          : `${importedCount} کەناڵ هاوردەکران و ڕاستەوخۆ هاوکاتکران.`
+      );
     } catch (err) {
       showToast(formatKurdishError(err, 'هەڵە لە هاوردەکردنی M3U ڕوویدا.'));
     } finally {
@@ -1133,7 +1228,11 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
               <div>
                 <label className="block text-xs font-medium text-[#D4D4D8] mb-1.5">بەستەری M3U</label>
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   dir="ltr"
                   value={m3uUrl}
                   onChange={(e) => setM3uUrl(e.target.value)}
@@ -1337,19 +1436,51 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-[#D4D4D8] mb-1.5">
-                  بەستەری پەخش (پشتیوانی HTTP و HTTPS دەکات)
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-[#D4D4D8]">
+                  بەستەری پەخش (HTTP / HTTPS · M3U8 · TS · MP4 · Xtream)
                 </label>
-                <input
-                  type="url"
-                  dir="ltr"
-                  required
-                  value={chStreamUrl}
-                  onChange={(e) => setChStreamUrl(e.target.value)}
-                  placeholder="http://... یان https://.../live.m3u8"
-                  className="w-full rounded-xl bg-[#09090B] border border-white/15 px-3.5 py-2.5 text-base sm:text-sm text-[#F5F2EB] focus:border-[#D4AF37] focus:outline-none"
-                />
+                <div className="flex items-stretch gap-2">
+                  <input
+                    type="text"
+                    inputMode="url"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    dir="ltr"
+                    required
+                    value={chStreamUrl}
+                    onChange={(e) => {
+                      setChStreamUrl(e.target.value);
+                      if (streamTestState.status !== 'idle') {
+                        setStreamTestState({ status: 'idle', message: '' });
+                      }
+                    }}
+                    placeholder="http://... یان https://.../live.m3u8"
+                    className="flex-1 min-w-0 rounded-xl bg-[#09090B] border border-white/15 px-3.5 py-2.5 text-base sm:text-sm text-[#F5F2EB] focus:border-[#D4AF37] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleTestStreamUrl()}
+                    disabled={streamTestState.status === 'testing' || !chStreamUrl.trim()}
+                    className="px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-[#F5D061] whitespace-nowrap shrink-0 disabled:opacity-40"
+                  >
+                    {streamTestState.status === 'testing' ? 'تاقیکردنەوە...' : 'تاقیکردنەوە'}
+                  </button>
+                </div>
+                {streamTestState.status !== 'idle' && (
+                  <p
+                    className={`text-xs leading-relaxed ${
+                      streamTestState.status === 'ok'
+                        ? 'text-[#4ADE80]'
+                        : streamTestState.status === 'error'
+                          ? 'text-[#FCD34D]'
+                          : 'text-[#A1A1AA]'
+                    }`}
+                  >
+                    {streamTestState.message}
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

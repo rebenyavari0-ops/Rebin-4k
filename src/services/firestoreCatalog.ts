@@ -28,6 +28,91 @@ import type { Category, Channel, StreamType, VideoQuality } from '../types.ts';
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const SAFE_STREAM_URL_REGEX = /^https?:\/\/.+/i;
 
+export function cleanStreamUrlInput(raw: string): string {
+  const withoutInvisible = raw
+    .replace(/[\uFEFF\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .trim()
+    .replace(/^["']+|["']+$/g, '');
+  const pipeIdx = withoutInvisible.indexOf('|');
+  const trimmed = (pipeIdx > 0 ? withoutInvisible.slice(0, pipeIdx) : withoutInvisible).trim();
+  return trimmed.slice(0, 1000);
+}
+
+export function parseM3uClientFallback(content: string): Array<{
+  name: string;
+  streamUrl: string;
+  logoUrl: string;
+  groupTitle: string;
+  streamType: StreamType;
+}> {
+  const normalized = content.replace(/^\uFEFF/, '');
+  const lines = normalized.split(/\r?\n/);
+  const items: Array<{
+    name: string;
+    streamUrl: string;
+    logoUrl: string;
+    groupTitle: string;
+    streamType: StreamType;
+  }> = [];
+
+  const getAttr = (line: string, name: string): string => {
+    const re = new RegExp(`${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s,]+))`, 'i');
+    const m = line.match(re);
+    return (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim();
+  };
+
+  let pending: {
+    name: string;
+    logoUrl: string;
+    groupTitle: string;
+    streamType: StreamType;
+  } | null = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/[\uFEFF\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '').trim();
+    if (!line) continue;
+
+    if (line.startsWith('#EXTINF:')) {
+      const logoUrl = cleanStreamUrlInput(getAttr(line, 'tvg-logo'));
+      const groupTitle = getAttr(line, 'group-title') || 'کوردی';
+      const commaIdx = line.lastIndexOf(',');
+      const rawName = commaIdx >= 0 ? line.slice(commaIdx + 1).trim() : 'کەناڵی بێ ناو';
+      const lowerGroup = groupTitle.toLowerCase();
+      let streamType: StreamType = 'live';
+      if (lowerGroup.includes('movie') || lowerGroup.includes('vod') || lowerGroup.includes('فیلم')) {
+        streamType = 'movie';
+      } else if (lowerGroup.includes('series') || lowerGroup.includes('زنجیرە')) {
+        streamType = 'series';
+      }
+      pending = {
+        name: rawName || 'کەناڵی بێ ناو',
+        logoUrl: SAFE_STREAM_URL_REGEX.test(logoUrl) ? logoUrl : '',
+        groupTitle,
+        streamType,
+      };
+    } else if (!line.startsWith('#')) {
+      const cleanedUrl = cleanStreamUrlInput(line);
+      if (SAFE_STREAM_URL_REGEX.test(cleanedUrl)) {
+        const lowerUrl = cleanedUrl.toLowerCase();
+        let streamType: StreamType = pending?.streamType || 'live';
+        if (lowerUrl.includes('/movie/')) streamType = 'movie';
+        else if (lowerUrl.includes('/series/')) streamType = 'series';
+
+        items.push({
+          name: pending?.name || `کەناڵ ${items.length + 1}`,
+          streamUrl: cleanedUrl,
+          logoUrl: pending?.logoUrl || '',
+          groupTitle: pending?.groupTitle || 'کوردی',
+          streamType,
+        });
+      }
+      pending = null;
+    }
+  }
+
+  return items.slice(0, 290);
+}
+
 function timestampToIso(value: unknown): string {
   if (value && typeof value === 'object' && 'toDate' in value && typeof (value as Timestamp).toDate === 'function') {
     return (value as Timestamp).toDate().toISOString();
@@ -344,7 +429,7 @@ export async function saveChannelToFirestore(input: {
   existingChannelsCount?: number;
 }): Promise<void> {
   const cleanName = input.name.trim().slice(0, 100);
-  const cleanUrl = input.stream_url.trim().slice(0, 1000);
+  const cleanUrl = cleanStreamUrlInput(input.stream_url);
   if (!cleanName) throw new Error('ناوی کەناڵ پێویستە.');
   if (cleanUrl.length < 8 || !SAFE_STREAM_URL_REGEX.test(cleanUrl)) {
     throw new Error('بەستەری پەخش دەبێت بە http:// یان https:// دەست پێبکات.');
@@ -516,11 +601,17 @@ export async function bulkImportChannelsToFirestore(
 
     let imported = 0;
     let nextNum = existingChannelsCount + 1;
-    const validItems = items.filter(
-      (item) =>
-        item.name.trim().length >= 1 &&
-        SAFE_STREAM_URL_REGEX.test(item.streamUrl.trim())
-    );
+    const validItems = items
+      .map((item) => ({
+        ...item,
+        streamUrl: cleanStreamUrlInput(item.streamUrl),
+      }))
+      .filter(
+        (item) =>
+          item.name.trim().length >= 1 &&
+          item.streamUrl.length >= 8 &&
+          SAFE_STREAM_URL_REGEX.test(item.streamUrl)
+      );
 
     for (let i = 0; i < validItems.length; i += 350) {
       const chunk = validItems.slice(i, i + 350);
@@ -532,7 +623,7 @@ export async function bulkImportChannelsToFirestore(
 
         const chId = makeSafeId('ch');
         const cleanName = item.name.trim().slice(0, 100);
-        const cleanUrl = item.streamUrl.trim().slice(0, 1000);
+        const cleanUrl = item.streamUrl;
         const cleanLogo = sanitizeLogoUrl(item.logoUrl || '');
         const cleanQuality: VideoQuality = cleanName.includes('4K') ? '4K' : 'FHD';
 

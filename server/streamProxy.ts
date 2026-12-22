@@ -111,7 +111,9 @@ export function rewriteM3u8Playlist(playlistText: string, baseForRelative: strin
       });
     }
     try {
-      const abs = new URL(trimmed, baseForRelative).href;
+      const pipeIdx = trimmed.indexOf('|');
+      const cleanedTarget = (pipeIdx > 0 ? trimmed.slice(0, pipeIdx) : trimmed).trim();
+      const abs = new URL(cleanedTarget, baseForRelative).href;
       return `/api/stream-proxy?url=${encodeURIComponent(abs)}`;
     } catch {
       return line;
@@ -237,9 +239,16 @@ export async function handleStreamProxyRequest(
       lowerType.startsWith('audio/') ||
       lowerPath.endsWith('.ts') ||
       lowerPath.endsWith('.mp4') ||
+      lowerPath.endsWith('.m4v') ||
       lowerPath.endsWith('.webm') ||
       lowerPath.endsWith('.m4s') ||
-      lowerPath.endsWith('.aac');
+      lowerPath.endsWith('.aac') ||
+      lowerPath.endsWith('.mp3') ||
+      lowerPath.endsWith('.m4a') ||
+      lowerPath.endsWith('.mkv') ||
+      lowerPath.endsWith('.mov') ||
+      lowerPath.endsWith('.flv') ||
+      lowerPath.endsWith('.ogv');
 
     if (definitelyPlaylist) {
       const playlistText = await upstream.text();

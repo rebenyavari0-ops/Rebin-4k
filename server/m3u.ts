@@ -8,8 +8,24 @@ export interface ParsedPlaylistItem {
   streamType: 'live' | 'movie' | 'series';
 }
 
+function stripInvisibleAndPipe(raw: string): string {
+  const cleaned = raw
+    .replace(/[\uFEFF\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .trim()
+    .replace(/^["']+|["']+$/g, '');
+  const pipeIdx = cleaned.indexOf('|');
+  return (pipeIdx > 0 ? cleaned.slice(0, pipeIdx) : cleaned).trim();
+}
+
+function extractM3uAttr(line: string, attrName: string): string {
+  const re = new RegExp(`${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s,]+))`, 'i');
+  const m = line.match(re);
+  return (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim();
+}
+
 export function parseM3uContent(content: string): ParsedPlaylistItem[] {
-  const lines = content.split(/\r?\n/);
+  const normalized = content.replace(/^\uFEFF/, '');
+  const lines = normalized.split(/\r?\n/);
   const items: ParsedPlaylistItem[] = [];
 
   let pendingMeta: {
@@ -20,16 +36,14 @@ export function parseM3uContent(content: string): ParsedPlaylistItem[] {
   } | null = null;
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
+    const line = lines[i].replace(/[\uFEFF\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '').trim();
     if (!line) continue;
 
     if (line.startsWith('#EXTINF:')) {
-      const logoMatch = line.match(/tvg-logo="([^"]*)"/i);
-      const groupMatch = line.match(/group-title="([^"]*)"/i);
+      const logoUrl = stripInvisibleAndPipe(extractM3uAttr(line, 'tvg-logo'));
+      const groupTitle = extractM3uAttr(line, 'group-title') || 'کوردی';
       const commaIndex = line.lastIndexOf(',');
       const rawName = commaIndex >= 0 ? line.slice(commaIndex + 1).trim() : 'کەناڵی بێ ناو';
-      const groupTitle = (groupMatch?.[1] || 'گشتی').trim();
-      const logoUrl = (logoMatch?.[1] || '').trim();
 
       let streamType: 'live' | 'movie' | 'series' = 'live';
       const lowerGroup = groupTitle.toLowerCase();
@@ -41,12 +55,13 @@ export function parseM3uContent(content: string): ParsedPlaylistItem[] {
 
       pendingMeta = {
         name: rawName || 'کەناڵی بێ ناو',
-        logoUrl: validateStreamUrlSyntax(logoUrl) ? logoUrl : '',
+        logoUrl: logoUrl && validateStreamUrlSyntax(logoUrl) ? logoUrl : '',
         groupTitle,
         streamType,
       };
     } else if (!line.startsWith('#')) {
-      const validUrl = validateStreamUrlSyntax(line);
+      const cleanedLine = stripInvisibleAndPipe(line);
+      const validUrl = validateStreamUrlSyntax(cleanedLine);
       if (validUrl) {
         const lowerUrl = validUrl.href.toLowerCase();
         let streamType = pendingMeta?.streamType || 'live';
