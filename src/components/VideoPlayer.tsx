@@ -103,9 +103,32 @@ type PlaybackModeCacheEntry =
   | 'mpegts-direct'
   | 'mpegts-proxy';
 
-const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v1';
+const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v2';
 const MODE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MODE_CACHE_MAX_ENTRIES = 160;
+
+function isHevcCodecString(codecText: string): boolean {
+  return /\b(hvc1|hev1|hevc|h\.?265)\b/i.test(codecText);
+}
+
+function browserMseSupportsHevc(codecHint?: string): boolean {
+  if (typeof MediaSource === 'undefined' || typeof MediaSource.isTypeSupported !== 'function') {
+    return false;
+  }
+  const candidates = [
+    codecHint ? `video/mp4; codecs="${codecHint}"` : '',
+    'video/mp4; codecs="hvc1.1.6.L123.B0"',
+    'video/mp4; codecs="hvc1.1.6.L93.B0"',
+    'video/mp4; codecs="hev1.1.6.L93.B0"',
+  ].filter(Boolean);
+  return candidates.some((mime) => {
+    try {
+      return MediaSource.isTypeSupported(mime);
+    } catch {
+      return false;
+    }
+  });
+}
 
 function readPersistedModeCache(): Map<string, { mode: PlaybackModeCacheEntry; ts: number }> {
   const map = new Map<string, { mode: PlaybackModeCacheEntry; ts: number }>();
@@ -569,6 +592,8 @@ export function VideoPlayer({
 
     const recordWorkingMode = (actualMode?: PlaybackModeCacheEntry) => {
       if (!modeCacheKey || !channelModeCacheRef.current) return;
+      // Never cache a mode that only plays audio with no picture (black screen)
+      if (!video.videoWidth || !video.videoHeight) return;
       const mode: PlaybackModeCacheEntry =
         actualMode ??
         (shouldUseMpegTs
@@ -783,7 +808,9 @@ export function VideoPlayer({
         settled = true;
         window.clearTimeout(watchdogTimer);
         setIsLoading(false);
-        recordWorkingMode(isMpegTsProxied ? 'mpegts-proxy' : 'mpegts-direct');
+        if (video.videoWidth > 0) {
+          recordWorkingMode(isMpegTsProxied ? 'mpegts-proxy' : 'mpegts-direct');
+        }
         attemptPlay();
       };
       const handlePlaying = () => {
@@ -791,8 +818,27 @@ export function VideoPlayer({
         window.clearTimeout(watchdogTimer);
         setIsLoading(false);
         setIsPlaying(true);
-        recordWorkingMode(isMpegTsProxied ? 'mpegts-proxy' : 'mpegts-direct');
+        if (video.videoWidth > 0) {
+          recordWorkingMode(isMpegTsProxied ? 'mpegts-proxy' : 'mpegts-direct');
+        }
       };
+
+      // Detect audio-only / black screen (e.g. HEVC/H.265 video track inside MSE on Android TV)
+      let audioOnlyTicks = 0;
+      const videoCheckTimer = window.setInterval(() => {
+        if (!video.paused && video.currentTime > 0.2) {
+          if (video.videoWidth > 0 && video.videoHeight > 0) {
+            recordWorkingMode(isMpegTsProxied ? 'mpegts-proxy' : 'mpegts-direct');
+            window.clearInterval(videoCheckTimer);
+          } else {
+            audioOnlyTicks += 1;
+            if (audioOnlyTicks >= 3) {
+              window.clearInterval(videoCheckTimer);
+              if (tryNativeFallback()) return;
+            }
+          }
+        }
+      }, 750);
 
       player.on(mpegts.Events.ERROR, () => {
         advanceMpegTsFallback();
@@ -814,6 +860,7 @@ export function VideoPlayer({
 
       return () => {
         window.clearTimeout(watchdogTimer);
+        window.clearInterval(videoCheckTimer);
         video.removeEventListener('canplay', handleReady);
         video.removeEventListener('playing', handlePlaying);
         try {
@@ -868,24 +915,57 @@ export function VideoPlayer({
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
         hls.autoLevelCapping = -1;
-        if (data.levels && data.levels.length > 1) {
-          // Pick the lightest crisp tier (~540p-720p) for fast instant opening,
-          // then autoLevelEnabled climbs immediately to FHD/4K as bandwidth is measured.
-          let fastIdx = 0;
-          let bestFastHeight = 0;
-          data.levels.forEach((lvl, idx) => {
-            const h = lvl.height || 0;
-            if (h >= 480 && h <= 720 && h >= bestFastHeight) {
-              bestFastHeight = h;
-              fastIdx = idx;
+        if (data.levels && data.levels.length > 0) {
+          const levelsWithCodec = data.levels.map((lvl) => ({
+            lvl,
+            codec: `${lvl.videoCodec || ''} ${lvl.codecSet || ''} ${lvl.attrs?.CODECS || ''}`.trim(),
+          }));
+          const allHevc = levelsWithCodec.every((x) => x.codec && isHevcCodecString(x.codec));
+          if (allHevc) {
+            const firstVideoCodec = data.levels[0]?.videoCodec || '';
+            // Android TV WebView MSE often plays ONLY audio on HEVC/H.265 (e.g. fMP4 hvc1/hev1)
+            // even when isTypeSupported claims support; hand off immediately to native hardware decoder!
+            if (isAndroidTvWebView || !browserMseSupportsHevc(firstVideoCodec)) {
+              if (tryNativeFallback()) return;
             }
-          });
-          hls.startLevel = fastIdx;
+          }
+          if (data.levels.length > 1) {
+            // Prefer non-HEVC crisp tier (~480p-720p) for instant fast opening,
+            // then autoLevelEnabled climbs immediately to FHD/4K as bandwidth is measured.
+            let fastIdx = 0;
+            let bestFastHeight = 0;
+            levelsWithCodec.forEach(({ lvl, codec }, idx) => {
+              const h = lvl.height || 0;
+              if (isHevcCodecString(codec) && isAndroidTvWebView) return;
+              if (h >= 480 && h <= 720 && h >= bestFastHeight) {
+                bestFastHeight = h;
+                fastIdx = idx;
+              }
+            });
+            hls.startLevel = fastIdx;
+          }
         }
         setIsLoading(false);
-        recordWorkingMode();
         attemptPlay();
       });
+
+      // Detect audio-only / black screen while hls.js is playing (e.g. HEVC video dropped by MSE)
+      let hlsAudioOnlyTicks = 0;
+      const hlsVideoCheckTimer = window.setInterval(() => {
+        if (!video.paused && video.currentTime > 0.2) {
+          if (video.videoWidth > 0 && video.videoHeight > 0) {
+            recordWorkingMode();
+            window.clearInterval(hlsVideoCheckTimer);
+          } else {
+            hlsAudioOnlyTicks += 1;
+            if (hlsAudioOnlyTicks >= 3) {
+              window.clearInterval(hlsVideoCheckTimer);
+              if (tryNativeFallback()) return;
+              setErrorMsg('ئەم کەناڵە بە فۆرماتی HEVC/H.265 پەخش دەکرێت؛ تەنها دەنگی دێت و وێنەکەی لەم تیڤییەدا پشتگیری ناکرێت.');
+            }
+          }
+        }
+      }, 750);
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
@@ -968,6 +1048,7 @@ export function VideoPlayer({
       });
 
       return () => {
+        window.clearInterval(hlsVideoCheckTimer);
         hls.destroy();
         hlsRef.current = null;
       };
@@ -1077,7 +1158,9 @@ export function VideoPlayer({
       settled = true;
       clearWatchdog();
       setIsLoading(false);
-      recordWorkingMode();
+      if (video.videoWidth > 0) {
+        recordWorkingMode();
+      }
       attemptPlay();
     };
     const handlePlaying = () => {
@@ -1085,23 +1168,50 @@ export function VideoPlayer({
       clearWatchdog();
       setIsLoading(false);
       setIsPlaying(true);
-      recordWorkingMode();
+      if (video.videoWidth > 0) {
+        recordWorkingMode();
+      }
+    };
+    const handleResize = () => {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        recordWorkingMode();
+      }
     };
     const handleError = () => {
       advanceNativeFallback();
     };
 
+    // If native playback only emits sound (black screen) for >4.5s, surface a clear Kurdish HEVC notice
+    let nativeAudioOnlyTicks = 0;
+    const nativeVideoCheckTimer = window.setInterval(() => {
+      if (!video.paused && video.currentTime > 0.3) {
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+          recordWorkingMode();
+          window.clearInterval(nativeVideoCheckTimer);
+        } else {
+          nativeAudioOnlyTicks += 1;
+          if (nativeAudioOnlyTicks >= 5) {
+            window.clearInterval(nativeVideoCheckTimer);
+            setErrorMsg('ئەم کەناڵە بە فۆرماتی HEVC/H.265 پەخش دەکرێت؛ تەنها دەنگی دێت و وێنەکەی لەم تیڤییەدا پشتگیری ناکرێت.');
+          }
+        }
+      }
+    }, 900);
+
     video.addEventListener('loadedmetadata', handleReady);
     video.addEventListener('loadeddata', handleReady);
     video.addEventListener('canplay', handleReady);
     video.addEventListener('playing', handlePlaying);
+    video.addEventListener('resize', handleResize);
     video.addEventListener('error', handleError);
     return () => {
       clearWatchdog();
+      window.clearInterval(nativeVideoCheckTimer);
       video.removeEventListener('loadedmetadata', handleReady);
       video.removeEventListener('loadeddata', handleReady);
       video.removeEventListener('canplay', handleReady);
       video.removeEventListener('playing', handlePlaying);
+      video.removeEventListener('resize', handleResize);
       video.removeEventListener('error', handleError);
       video.removeAttribute('src');
       video.load();
