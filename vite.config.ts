@@ -52,6 +52,38 @@ function unwrapCssAtRules(css: string, shouldUnwrap: (prelude: string) => boolea
   return out;
 }
 
+function oklabToRgba(lStr: string, aStr: string, bStr: string, alphaStr?: string): string {
+  const L = lStr.endsWith('%') ? parseFloat(lStr) / 100 : parseFloat(lStr);
+  const a = parseFloat(aStr);
+  const b = parseFloat(bStr);
+  const alpha = alphaStr
+    ? alphaStr.endsWith('%')
+      ? parseFloat(alphaStr) / 100
+      : parseFloat(alphaStr)
+    : 1;
+
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+
+  const linToSrgb = (c: number) => {
+    const clamped = Math.max(0, Math.min(1, c));
+    return clamped <= 0.0031308
+      ? 12.92 * clamped
+      : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+  };
+
+  const r = Math.round(linToSrgb(+4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s) * 255);
+  const g = Math.round(linToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s) * 255);
+  const bl = Math.round(linToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s) * 255);
+  const al = Number(Math.max(0, Math.min(1, alpha)).toFixed(3));
+  return al >= 1 ? `rgb(${r},${g},${bl})` : `rgba(${r},${g},${bl},${al})`;
+}
+
 function makeCssTvCompatible(rawCss: string): string {
   // 1) Unwrap @layer & Tailwind v4 @supports blocks so older Android TV WebViews (Chromium < 99/111) parse all styles.
   let css = unwrapCssAtRules(rawCss, (prelude) => {
@@ -79,18 +111,30 @@ function makeCssTvCompatible(rawCss: string): string {
     'rgba(161,161,170,0.75)'
   );
 
-  // 3) Replace oklch red variables with universal hex fallbacks (handles optional whitespace after colon)
+  // 3) Convert any Tailwind v4 oklab(...) color values to universal rgb()/rgba() for Android TV WebViews
+  css = css.replace(
+    /oklab\(\s*([+-]?[0-9.]+%?)\s+([+-]?[0-9.]+)\s+([+-]?[0-9.]+)(?:\s*\/\s*([+-]?[0-9.]+%?))?\s*\)/gi,
+    (_m, l: string, a: string, b: string, alpha?: string) => oklabToRgba(l, a, b, alpha)
+  );
+
+  // 4) Replace oklch red variables with universal hex fallbacks (handles optional whitespace after colon)
   css = css
     .replace(/--color-red-300:\s*oklch\([^)]+\)/gi, '--color-red-300: #fca5a5')
     .replace(/--color-red-400:\s*oklch\([^)]+\)/gi, '--color-red-400: #f87171')
     .replace(/--color-red-500:\s*oklch\([^)]+\)/gi, '--color-red-500: #ef4444');
 
-  // 4) Strip "in oklab" from gradients so dark fade overlays work on older Android TV WebViews
+  // 5) Strip "in oklab" from gradients so dark fade overlays & gradients work on older Android TV WebViews
   css = css.replace(/\s+in\s+oklab\b/gi, '');
 
-  // 5) Provide universal fallbacks for 100dvh and inset shorthand on older Android TV WebViews
+  // 6) Convert Media Queries Level 4 range syntax (width>=X) to universal (min-width: X)
+  css = css.replace(/@media\s*\(\s*width\s*>=\s*([^)]+)\)/gi, '@media (min-width: $1)');
+
+  // 7) Provide universal vh fallbacks for any dvh value (not just 100dvh) and inset shorthands
   css = css
-    .replace(/((?:min-|max-)?height):\s*100dvh/gi, '$1: 100vh; $1: 100dvh')
+    .replace(
+      /((?:min-|max-)?height)\s*:\s*([0-9.]+)dvh/gi,
+      '$1: $2vh; $1: $2dvh'
+    )
     .replace(/\binset:\s*0(?=[;}\s])/gi, 'top: 0; right: 0; bottom: 0; left: 0; inset: 0')
     .replace(/\binset-inline:\s*0(?=[;}\s])/gi, 'right: 0; left: 0; inset-inline: 0');
 

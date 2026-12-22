@@ -356,7 +356,11 @@ export function SatelliteChannelDrawer({
       <div
         dir="ltr"
         onClick={(e) => e.stopPropagation()}
-        className="w-[410px] max-w-[90vw] h-[92dvh] rounded-[28px] border border-white/35 bg-gradient-to-br from-[#A14B85]/92 via-[#385792]/92 to-[#0A7CB0]/94 flex flex-col overflow-hidden"
+        style={{
+          background:
+            'linear-gradient(155deg, rgba(161, 75, 133, 0.94) 0%, rgba(56, 87, 146, 0.94) 48%, rgba(10, 124, 176, 0.95) 100%)',
+        }}
+        className="w-[410px] max-w-[90vw] h-[92dvh] rounded-[28px] border border-white/35 bg-gradient-to-br from-[#A14B85] via-[#385792] to-[#0A7CB0] flex flex-col overflow-hidden"
       >
         {/* Header: Left Arrow | Centered Category Name | Right Arrow (exact reference match) */}
         <div className="px-5 pt-4 pb-3 flex items-center justify-between gap-3 shrink-0">
@@ -477,8 +481,8 @@ export function SatelliteChannelDrawer({
           )}
         </div>
 
-        {/* Footer: Category | Index + Live S/Q Bars (exact reference match) */}
-        <div className="px-4 pt-2.5 pb-3.5 shrink-0 space-y-1.5">
+        {/* Footer: Category | Index + Live S/Q Bars (cleanly separated from scrolling rows) */}
+        <div className="px-4 pt-2.5 pb-3.5 shrink-0 space-y-1.5 border-t border-white/15 bg-black/15">
           <div className="text-[14px] font-semibold text-white/95 truncate">
             {categoryLabel}{' '}
             <span className="font-mono-nums text-white/85">
