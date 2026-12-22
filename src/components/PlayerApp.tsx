@@ -326,7 +326,7 @@ export function PlayerApp({
             return;
           }
         }
-        if (e.key === 'ArrowLeft') {
+        if (e.key === 'ArrowRight') {
           if (target.closest('[data-tv-zone="channels"]')) {
             if (focusFirstIn('[data-tv-zone="player"]')) {
               e.preventDefault();
@@ -334,7 +334,7 @@ export function PlayerApp({
             }
           }
         }
-        if (e.key === 'ArrowRight') {
+        if (e.key === 'ArrowLeft') {
           if (target.closest('[data-tv-zone="player"]')) {
             if (focusFirstIn('[data-tv-zone="channels"]')) {
               e.preventDefault();
@@ -545,6 +545,7 @@ export function PlayerApp({
         }`}
       >
         <section
+          dir="ltr"
           className={
             isAndroidTv
               ? 'grid grid-cols-12 gap-3 flex-1 min-h-0 items-stretch overflow-hidden'
@@ -756,7 +757,10 @@ export function PlayerApp({
             />
 
             {activeChannel && !isVideoFullscreen && (
-              <div className="rounded-xl lg:rounded-2xl bg-[#14151A] border border-white/10 px-3.5 py-2.5 lg:p-4 space-y-1.5 shrink-0">
+              <div
+                dir="rtl"
+                className="rounded-xl lg:rounded-2xl bg-[#14151A] border border-white/10 px-3.5 py-2.5 lg:p-4 space-y-1.5 shrink-0"
+              >
                 <div className="flex items-center justify-between gap-4">
                   <div className="min-w-0 flex items-center gap-2.5">
                     <h2 className="text-sm lg:text-lg font-bold text-[#F5F2EB] truncate">

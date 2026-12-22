@@ -346,6 +346,7 @@ export function SatelliteChannelDrawer({
 
   return (
     <div
+      dir="ltr"
       data-no-autoscroll="true"
       className="fixed inset-0 z-[125] bg-black/25 flex items-center justify-start p-3 sm:p-5"
       onClick={onClose}

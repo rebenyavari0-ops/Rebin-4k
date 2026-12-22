@@ -514,12 +514,14 @@ export function VideoPlayer({
         startLevel: -1,
         startFragPrefetch: true,
         capLevelToPlayerSize: false,
-        abrEwmaDefaultEstimate: isAndroidTvWebView ? 3500000 : 3000000,
-        abrBandWidthFactor: 0.9,
-        abrBandWidthUpFactor: 0.85,
-        maxBufferLength: isAndroidTvWebView ? 10 : 12,
-        maxMaxBufferLength: isAndroidTvWebView ? 20 : 24,
-        maxBufferSize: isAndroidTvWebView ? 24 * 1000 * 1000 : 60 * 1000 * 1000,
+        abrEwmaDefaultEstimate: isAndroidTvWebView ? 8_000_000 : 4_500_000,
+        abrBandWidthFactor: 0.95,
+        abrBandWidthUpFactor: 0.9,
+        abrEwmaFastLive: 2.0,
+        abrEwmaSlowLive: 5.0,
+        maxBufferLength: isAndroidTvWebView ? 12 : 14,
+        maxMaxBufferLength: isAndroidTvWebView ? 24 : 28,
+        maxBufferSize: isAndroidTvWebView ? 48 * 1000 * 1000 : 60 * 1000 * 1000,
         backBufferLength: isAndroidTvWebView ? 10 : 15,
         manifestLoadingTimeOut: 6000,
         manifestLoadingMaxRetry: 1,
@@ -535,7 +537,25 @@ export function VideoPlayer({
       hls.loadSource(resolvedUrl);
       hls.attachMedia(video);
 
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+        hls.autoLevelCapping = -1;
+        if (isAndroidTvWebView && data.levels && data.levels.length > 1) {
+          let bestIdx = -1;
+          let bestScore = -1;
+          data.levels.forEach((lvl, idx) => {
+            const h = lvl.height || 0;
+            const br = lvl.bitrate || 0;
+            // Prefer highest crisp HD/FHD/4K tier (1080p/2160p) while leaving full ABR auto-adapt enabled
+            const score = h * 1000 + Math.round(br / 1000);
+            if (score > bestScore) {
+              bestScore = score;
+              bestIdx = idx;
+            }
+          });
+          if (bestIdx >= 0) {
+            hls.startLevel = bestIdx;
+          }
+        }
         setIsLoading(false);
         recordWorkingMode();
         attemptPlay();
