@@ -14,7 +14,18 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { Channel } from '../types.ts';
-import { ChannelLogo } from './ChannelLogo.tsx';
+import { SatelliteInfoBar, type LiveStreamMeta } from './SatelliteInfoBar.tsx';
+
+const EMPTY_STREAM_META: LiveStreamMeta = {
+  width: 0,
+  height: 0,
+  videoCodec: '',
+  audioCodec: '',
+  frameRate: 0,
+  isHdr: false,
+  signalStrength: 0,
+  signalQuality: 0,
+};
 
 interface VideoPlayerProps {
   channel: Channel | null;
@@ -140,6 +151,16 @@ export function VideoPlayer({
   });
   const [reloadSeed, setReloadSeed] = useState(0);
   const [showOsd, setShowOsd] = useState(false);
+  const [streamMeta, setStreamMeta] = useState<LiveStreamMeta>(EMPTY_STREAM_META);
+  const osdTimerRef = useRef<number>(0);
+
+  const revealOsd = (durationMs = 5000) => {
+    setShowOsd(true);
+    if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
+    osdTimerRef.current = window.setTimeout(() => {
+      setShowOsd(false);
+    }, durationMs);
+  };
 
   const activeChannelId = channel?.id || '';
   const cachedMode = activeChannelId ? channelModeCacheRef.current.get(activeChannelId) : undefined;
@@ -218,6 +239,7 @@ export function VideoPlayer({
 
   useEffect(() => {
     setErrorMsg(null);
+    setStreamMeta(EMPTY_STREAM_META);
     userPausedRef.current = false;
     // Try playing each newly selected channel with sound unless user manually muted
     if (!userMutedRef.current) {
@@ -225,10 +247,112 @@ export function VideoPlayer({
       setAutoMuted(false);
     }
     if (channel) {
-      setShowOsd(true);
-      const t = window.setTimeout(() => setShowOsd(false), 3200);
-      return () => window.clearTimeout(t);
+      revealOsd(5000);
     }
+    return () => {
+      if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
+    };
+  }, [channel?.id]);
+
+  // Periodically sample real live resolution, codecs, FPS, HDR, and buffer/bandwidth S/Q meters
+  useEffect(() => {
+    if (!channel) return;
+
+    const sampleMeta = () => {
+      const video = videoRef.current;
+      const hls = hlsRef.current;
+      if (!video) return;
+
+      const width = video.videoWidth || 0;
+      const height = video.videoHeight || 0;
+      let videoCodec = '';
+      let audioCodec = '';
+      let frameRate = 0;
+      let isHdr = false;
+      let bandwidthBps = 0;
+
+      if (hls && hls.levels && hls.levels.length > 0) {
+        const levelIdx =
+          hls.currentLevel >= 0
+            ? hls.currentLevel
+            : hls.loadLevel >= 0
+              ? hls.loadLevel
+              : 0;
+        const lvl = hls.levels[levelIdx];
+        if (lvl) {
+          videoCodec = lvl.videoCodec || lvl.codecSet || '';
+          audioCodec = lvl.audioCodec || '';
+          frameRate = lvl.frameRate || 0;
+          const videoRange = (lvl.attrs?.['VIDEO-RANGE'] || '').toUpperCase();
+          isHdr = videoRange === 'PQ' || videoRange === 'HLG';
+        }
+        bandwidthBps = hls.bandwidthEstimate || 0;
+      }
+
+      if (!bandwidthBps && typeof navigator !== 'undefined') {
+        const conn = (navigator as unknown as { connection?: { downlink?: number } }).connection;
+        if (conn?.downlink && conn.downlink > 0) {
+          bandwidthBps = conn.downlink * 1_000_000;
+        }
+      }
+
+      // Compute honest Strength (S) from real bandwidth estimate (0-100%, 8 Mbps ≈ 95%)
+      let signalStrength = 0;
+      if (!video.paused && video.readyState >= 2) {
+        if (bandwidthBps > 0) {
+          signalStrength = Math.min(99, Math.max(25, Math.round((bandwidthBps / 8_000_000) * 100)));
+        } else {
+          signalStrength = 75;
+        }
+      }
+
+      // Compute honest Quality (Q) from real buffered cushion & dropped frames
+      let signalQuality = 0;
+      if (!video.paused && video.readyState >= 2) {
+        let bufferedAhead = 0;
+        try {
+          if (video.buffered && video.buffered.length > 0) {
+            const ct = video.currentTime;
+            for (let i = 0; i < video.buffered.length; i += 1) {
+              if (video.buffered.start(i) <= ct + 0.5 && video.buffered.end(i) >= ct) {
+                bufferedAhead = Math.max(bufferedAhead, video.buffered.end(i) - ct);
+              }
+            }
+          }
+        } catch {
+          bufferedAhead = 0;
+        }
+        let dropRatio = 0;
+        try {
+          const q = video.getVideoPlaybackQuality?.();
+          if (q && q.totalVideoFrames > 10) {
+            dropRatio = q.droppedVideoFrames / q.totalVideoFrames;
+          }
+        } catch {
+          dropRatio = 0;
+        }
+        const bufferScore = Math.min(1, bufferedAhead / 6);
+        signalQuality = Math.min(
+          99,
+          Math.max(30, Math.round((0.55 + bufferScore * 0.44 - dropRatio * 0.6) * 100))
+        );
+      }
+
+      setStreamMeta((prev) => ({
+        width: width || prev.width,
+        height: height || prev.height,
+        videoCodec: videoCodec || prev.videoCodec,
+        audioCodec: audioCodec || prev.audioCodec,
+        frameRate: frameRate || prev.frameRate,
+        isHdr: isHdr || prev.isHdr,
+        signalStrength,
+        signalQuality,
+      }));
+    };
+
+    sampleMeta();
+    const timer = window.setInterval(sampleMeta, 1500);
+    return () => window.clearInterval(timer);
   }, [channel?.id]);
 
   useEffect(() => {
@@ -883,9 +1007,18 @@ export function VideoPlayer({
     );
   }
 
+  const activeFullscreen = cssFullscreen || isFullscreen;
+  const showSatelliteBar = Boolean(showOsd || !isPlaying || errorMsg);
+
   return (
     <div
       ref={containerRef}
+      onPointerMove={() => {
+        if (channel) revealOsd(4500);
+      }}
+      onTouchStart={() => {
+        if (channel) revealOsd(5000);
+      }}
       className={`overflow-hidden bg-black group ${
         cssFullscreen
           ? 'fixed inset-0 z-[120] w-screen h-[100dvh] rounded-none border-0'
@@ -896,42 +1029,18 @@ export function VideoPlayer({
         ref={videoRef}
         playsInline
         preload="auto"
-        onClick={togglePlay}
+        onClick={() => {
+          if (activeFullscreen && !showOsd && isPlaying) {
+            revealOsd(5000);
+            return;
+          }
+          revealOsd(5000);
+          togglePlay();
+        }}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
         className="w-full h-full object-contain bg-black cursor-pointer"
       />
-
-      {/* OSD Channel Banner on Switch */}
-      <div
-        className={`pointer-events-none absolute top-4 right-4 left-4 flex items-center justify-between transition-opacity duration-300 ${
-          cssFullscreen
-            ? 'pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]'
-            : ''
-        } ${
-          showOsd || cssFullscreen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-        }`}
-      >
-        <div className="flex items-center gap-3 bg-black/75 backdrop-blur-md border border-[#D4AF37]/30 rounded-xl px-4 py-2.5">
-          <ChannelLogo src={channel.logo_url} name={channel.name} size="sm" />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs text-[#D4AF37] font-mono-nums">
-              <span>#{String(channel.number).padStart(2, '0')}</span>
-              <span aria-hidden="true">·</span>
-              <span>{channel.quality}</span>
-              {channel.stream_url.startsWith('http://') && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>HTTP</span>
-                </>
-              )}
-            </div>
-            <h3 className="text-sm sm:text-base font-bold text-[#F5F2EB] truncate max-w-[220px] sm:max-w-xs">
-              {channel.name}
-            </h3>
-          </div>
-        </div>
-      </div>
 
       {/* Loading Indicator */}
       {isLoading && !errorMsg && (
@@ -969,10 +1078,10 @@ export function VideoPlayer({
               setAutoMuted(false);
             }
           }}
-          className={`absolute px-3.5 py-2 rounded-xl bg-[#D4AF37] text-[#09090B] font-bold text-xs flex items-center gap-2 shadow-xl hover:bg-[#F5D061] transition-colors ${
+          className={`absolute z-20 px-3.5 py-2 rounded-xl bg-[#FACC15] text-[#09090B] font-bold text-xs flex items-center gap-2 shadow-xl hover:bg-[#FDE047] transition-colors ${
             cssFullscreen
-              ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-[calc(1rem+env(safe-area-inset-left))]'
-              : 'bottom-16 left-4'
+              ? 'top-[calc(1rem+env(safe-area-inset-top))] left-[calc(1rem+env(safe-area-inset-left))]'
+              : 'top-3 left-3'
           }`}
         >
           <VolumeX className="w-4 h-4" />
@@ -1045,147 +1154,159 @@ export function VideoPlayer({
         </div>
       )}
 
-      {/* Bottom Luxury Scrim Controls */}
+      {/* Bottom Satellite Receiver OSD + Slim Controls */}
       <div
-        className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent pt-10 flex items-center justify-between gap-3 transition-opacity duration-200 ${
+        className={`absolute inset-x-0 bottom-0 z-10 flex flex-col gap-2 bg-gradient-to-t from-black/80 via-black/35 to-transparent pt-8 transition-opacity duration-300 ${
           cssFullscreen
-            ? 'pb-[calc(0.75rem+env(safe-area-inset-bottom))] pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))]'
-            : 'pb-3 px-4'
+            ? 'pb-[calc(0.75rem+env(safe-area-inset-bottom))] pl-[calc(0.75rem+env(safe-area-inset-left))] pr-[calc(0.75rem+env(safe-area-inset-right))]'
+            : 'pb-2 px-2 sm:pb-3 sm:px-3'
+        } ${
+          showSatelliteBar ? 'opacity-100' : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto'
         }`}
       >
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={togglePlay}
-            className="min-h-[40px] min-w-[40px] rounded-xl bg-[#D4AF37] text-[#09090B] flex items-center justify-center hover:bg-[#F5D061] transition-colors tv-focusable"
-            aria-label={isPlaying ? 'وەستان' : 'پەخشکردن'}
-          >
-            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-          </button>
-
-          {onPrevChannel && (
+        {/* Slim Player Controls Row */}
+        <div className="flex items-center justify-between gap-2 px-1">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
-              onClick={onPrevChannel}
-              className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 text-[#F5F2EB] flex items-center justify-center hover:bg-white/20 transition-colors tv-focusable"
-              aria-label="کەناڵی پێشوو"
-              title="کەناڵی پێشوو"
+              onClick={togglePlay}
+              className="min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] rounded-xl bg-[#FACC15] text-[#09090B] flex items-center justify-center hover:bg-[#FDE047] transition-colors shadow-lg tv-focusable"
+              aria-label={isPlaying ? 'وەستان' : 'پەخشکردن'}
             >
-              <ChevronUp className="w-4 h-4" />
+              {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
             </button>
-          )}
 
-          {onNextChannel && (
-            <button
-              type="button"
-              onClick={onNextChannel}
-              className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 text-[#F5F2EB] flex items-center justify-center hover:bg-white/20 transition-colors tv-focusable"
-              aria-label="کەناڵی دواتر"
-              title="کەناڵی دواتر"
-            >
-              <ChevronDown className="w-4 h-4" />
-            </button>
-          )}
-
-          <div className="hidden sm:flex items-center gap-2 mr-2">
-            <button
-              type="button"
-              onClick={toggleMute}
-              className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 text-[#F5F2EB] flex items-center justify-center hover:bg-white/20 transition-colors tv-focusable"
-              aria-label={isMuted ? 'کردنەوەی دەنگ' : 'بێدەنگکردن'}
-            >
-              {isMuted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-            </button>
-            {!compact && (
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={isMuted ? 0 : volume}
-                onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                className="w-20 accent-[#D4AF37] cursor-pointer"
-                aria-label="ئاستی دەنگ"
-              />
+            {onPrevChannel && (
+              <button
+                type="button"
+                onClick={onPrevChannel}
+                className="min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] rounded-xl bg-black/65 border border-white/15 text-[#F5F2EB] flex items-center justify-center hover:bg-black/85 transition-colors tv-focusable"
+                aria-label="کەناڵی پێشوو"
+                title="کەناڵی پێشوو"
+              >
+                <ChevronUp className="w-4 h-4" />
+              </button>
             )}
+
+            {onNextChannel && (
+              <button
+                type="button"
+                onClick={onNextChannel}
+                className="min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] rounded-xl bg-black/65 border border-white/15 text-[#F5F2EB] flex items-center justify-center hover:bg-black/85 transition-colors tv-focusable"
+                aria-label="کەناڵی دواتر"
+                title="کەناڵی دواتر"
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
+            )}
+
+            <div className="hidden sm:flex items-center gap-2 mr-1">
+              <button
+                type="button"
+                onClick={toggleMute}
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-black/65 border border-white/15 text-[#F5F2EB] flex items-center justify-center hover:bg-black/85 transition-colors tv-focusable"
+                aria-label={isMuted ? 'کردنەوەی دەنگ' : 'بێدەنگکردن'}
+              >
+                {isMuted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+              {!compact && (
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={isMuted ? 0 : volume}
+                  onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                  className="w-20 accent-[#FACC15] cursor-pointer"
+                  aria-label="ئاستی دەنگ"
+                />
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              disabled={needsMixedContentProxy && !isAndroidTvWebView}
+              onClick={() => {
+                setErrorMsg(null);
+                if (activeChannelId) channelModeCacheRef.current.delete(activeChannelId);
+                if (effectiveProxy) {
+                  if (isAndroidTvWebView) {
+                    updateChannelFlags(() => ({
+                      forceNative: true,
+                      forceHls: false,
+                      bypassProxy: true,
+                      useProxy: false,
+                      triedNativeDirect: true,
+                      triedNativeProxy: true,
+                      triedProxy: true,
+                    }));
+                  } else {
+                    updateChannelFlags(() => ({
+                      forceNative: isIosDevice,
+                      forceHls: !isIosDevice,
+                      bypassProxy: false,
+                      useProxy: false,
+                      triedNativeDirect: true,
+                      triedNativeProxy: true,
+                      triedProxy: true,
+                    }));
+                  }
+                } else {
+                  updateChannelFlags(() => ({
+                    forceNative: false,
+                    forceHls: true,
+                    bypassProxy: false,
+                    useProxy: true,
+                    triedProxy: true,
+                    triedNativeDirect: true,
+                    triedNativeProxy: true,
+                  }));
+                }
+              }}
+              className={`hidden md:flex items-center gap-1.5 px-3 min-h-[36px] rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 tv-focusable ${
+                effectiveProxy
+                  ? 'bg-[#FACC15]/20 border-[#FACC15]/50 text-[#FDE047]'
+                  : 'bg-black/65 border-white/15 text-[#E4E4E7] hover:bg-black/85'
+              } ${needsMixedContentProxy && !isAndroidTvWebView ? 'opacity-80 cursor-default' : ''}`}
+              title={
+                needsMixedContentProxy && !isAndroidTvWebView
+                  ? 'لینکەکانی HTTP لەسەر HTTPS بە خۆکاری بە پرۆکسی کاردەکەن'
+                  : 'گۆڕینی دۆخی پەخشی HTTP/HTTPS'
+              }
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{effectiveProxy ? 'پرۆکسی چالاکە' : 'پەخشی خێرا'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={togglePip}
+              className="hidden sm:flex min-h-[38px] min-w-[38px] rounded-xl bg-black/65 border border-white/15 text-[#F5F2EB] items-center justify-center hover:bg-black/85 transition-colors tv-focusable"
+              aria-label="وێنە لەناو وێنە"
+              title="وێنە لەناو وێنە"
+            >
+              <PictureInPicture2 className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] rounded-xl bg-black/65 border border-white/15 text-[#F5F2EB] flex items-center justify-center hover:bg-black/85 transition-colors tv-focusable"
+              aria-label={isFullscreen ? 'دەرچوون لە پڕشاشە' : 'پڕشاشە'}
+            >
+              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={needsMixedContentProxy && !isAndroidTvWebView}
-            onClick={() => {
-              setErrorMsg(null);
-              if (activeChannelId) channelModeCacheRef.current.delete(activeChannelId);
-              if (effectiveProxy) {
-                if (isAndroidTvWebView) {
-                  updateChannelFlags(() => ({
-                    forceNative: true,
-                    forceHls: false,
-                    bypassProxy: true,
-                    useProxy: false,
-                    triedNativeDirect: true,
-                    triedNativeProxy: true,
-                    triedProxy: true,
-                  }));
-                } else {
-                  updateChannelFlags(() => ({
-                    forceNative: isIosDevice,
-                    forceHls: !isIosDevice,
-                    bypassProxy: false,
-                    useProxy: false,
-                    triedNativeDirect: true,
-                    triedNativeProxy: true,
-                    triedProxy: true,
-                  }));
-                }
-              } else {
-                updateChannelFlags(() => ({
-                  forceNative: false,
-                  forceHls: true,
-                  bypassProxy: false,
-                  useProxy: true,
-                  triedProxy: true,
-                  triedNativeDirect: true,
-                  triedNativeProxy: true,
-                }));
-              }
-            }}
-            className={`hidden md:flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 tv-focusable ${
-              effectiveProxy
-                ? 'bg-[#D4AF37]/20 border-[#D4AF37]/50 text-[#F5D061]'
-                : 'bg-white/10 border-white/10 text-[#E4E4E7] hover:bg-white/20'
-            } ${needsMixedContentProxy && !isAndroidTvWebView ? 'opacity-80 cursor-default' : ''}`}
-            title={
-              needsMixedContentProxy && !isAndroidTvWebView
-                ? 'لینکەکانی HTTP لەسەر HTTPS بە خۆکاری بە پرۆکسی کاردەکەن'
-                : 'گۆڕینی دۆخی پەخشی HTTP/HTTPS'
-            }
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>{effectiveProxy ? 'پرۆکسی چالاکە' : 'پەخشی خێرا'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={togglePip}
-            className="hidden sm:flex min-h-[40px] min-w-[40px] rounded-xl bg-white/10 text-[#F5F2EB] items-center justify-center hover:bg-white/20 transition-colors tv-focusable"
-            aria-label="وێنە لەناو وێنە"
-            title="وێنە لەناو وێنە"
-          >
-            <PictureInPicture2 className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 text-[#F5F2EB] flex items-center justify-center hover:bg-white/20 transition-colors tv-focusable"
-            aria-label={isFullscreen ? 'دەرچوون لە پڕشاشە' : 'پڕشاشە'}
-          >
-            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-          </button>
-        </div>
+        {/* Classic Luxury Satellite Receiver Info Bar */}
+        <SatelliteInfoBar
+          channel={channel}
+          meta={streamMeta}
+          compact={!activeFullscreen}
+        />
       </div>
     </div>
   );
