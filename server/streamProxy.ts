@@ -2,8 +2,8 @@ import type { ServerResponse } from 'node:http';
 import { safeFetchPublic } from './security.ts';
 
 const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024;
-const PLAYLIST_CACHE_TTL_MS = 2000;
-const PLAYLIST_CACHE_MAX = 120;
+const PLAYLIST_CACHE_TTL_MS = 3000;
+const PLAYLIST_CACHE_MAX = 150;
 const UA_HOST_CACHE_MAX = 250;
 
 type UaProfile = 'player' | 'browser' | 'vlc';
@@ -119,7 +119,7 @@ export function rewriteM3u8Playlist(playlistText: string, baseForRelative: strin
       return line;
     }
   });
-  return sortMasterVariantsHighestFirst(rewrittenLines).join('\n');
+  return rewrittenLines.join('\n');
 }
 
 function startsWithExtM3u(chunk: Uint8Array): boolean {
@@ -185,7 +185,7 @@ export async function handleStreamProxyRequest(
 
     let fetched = await safeFetchPublic(rawUrl, {
       headers: buildHeaders(candidates[0], requestOrigin),
-      timeoutMs: 6000,
+      timeoutMs: 5000,
     });
 
     if (!fetched) {
@@ -204,7 +204,7 @@ export async function handleStreamProxyRequest(
         await fetched.response.body?.cancel().catch(() => {});
         const retryFetched = await safeFetchPublic(rawUrl, {
           headers: buildHeaders(profile, origin),
-          timeoutMs: 4500,
+          timeoutMs: 3000,
         });
         if (!retryFetched) break;
         fetched = retryFetched;
@@ -277,7 +277,7 @@ export async function handleStreamProxyRequest(
       const contentRange = upstream.headers.get('content-range');
       if (contentRange) res.setHeader('Content-Range', contentRange);
       if (isCacheableSegment) {
-        res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30');
+        res.setHeader('Cache-Control', 'public, max-age=20, s-maxage=45');
       }
       res.end();
       return;
@@ -325,13 +325,14 @@ export async function handleStreamProxyRequest(
     res.statusCode = upstream.status;
     res.setHeader('Content-Type', contentType);
     res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Cache-Control', isCacheableSegment ? 'public, max-age=20, s-maxage=45' : 'no-cache, no-transform');
     if (contentLength) res.setHeader('Content-Length', contentLength);
     const acceptRanges = upstream.headers.get('accept-ranges');
     if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
     const contentRange = upstream.headers.get('content-range');
     if (contentRange) res.setHeader('Content-Range', contentRange);
-    if (isCacheableSegment) {
-      res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30');
+    if (typeof res.flushHeaders === 'function') {
+      res.flushHeaders();
     }
 
     if (!res.writableEnded && !clientClosed) {
