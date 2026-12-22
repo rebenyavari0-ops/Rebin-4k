@@ -26,6 +26,7 @@ import {
 } from '../types.ts';
 import { ChannelLogo } from './ChannelLogo.tsx';
 import { VideoPlayer } from './VideoPlayer.tsx';
+import { SatelliteCategoryModal, type SatelliteCategoryItem } from './SatelliteCategoryModal.tsx';
 
 interface PlayerAppProps {
   categories: Category[];
@@ -69,6 +70,16 @@ export function PlayerApp({
   const [linkCopied, setLinkCopied] = useState(false);
   const [isVideoFullscreen, setIsVideoFullscreen] = useState(false);
   const [fullscreenSignal, setFullscreenSignal] = useState(0);
+  const [showCategoryModal, setShowCategoryModal] = useState(false);
+  const [liveSignal, setLiveSignal] = useState<{ strength: number; quality: number }>({
+    strength: 0,
+    quality: 0,
+  });
+  const handleSignalUpdate = useCallback((strength: number, quality: number) => {
+    setLiveSignal((prev) =>
+      prev.strength === strength && prev.quality === quality ? prev : { strength, quality }
+    );
+  }, []);
   const isAndroidTv = useMemo(
     () => typeof navigator !== 'undefined' && navigator.userAgent.includes('Rebin4K-AndroidTV'),
     []
@@ -192,6 +203,45 @@ export function PlayerApp({
         .map((id) => channels.find((c) => c.id === id))
         .filter((c): c is Channel => Boolean(c)),
     [recentIds, channels]
+  );
+
+  const categoryModalItems = useMemo<SatelliteCategoryItem[]>(() => {
+    const base: SatelliteCategoryItem[] = [
+      { id: 'all', label: 'هەموو کەناڵەکان', count: liveList.length },
+      ...liveCategories.map((cat) => ({
+        id: cat.id,
+        label: cat.name_ku,
+        count: liveList.filter((c) => c.category_id === cat.id).length,
+      })),
+    ];
+    if (favorites.length > 0) {
+      base.push({ id: 'favorites', label: 'پەسەندکراوەکان', count: favorites.length });
+    }
+    if (recentChannels.length > 0) {
+      base.push({ id: 'recent', label: 'بینراوەکانی ئەم دواییە', count: recentChannels.length });
+    }
+    return base;
+  }, [liveList, liveCategories, favorites.length, recentChannels.length]);
+
+  const activeCategoryLabel = useMemo(() => {
+    return (
+      categoryModalItems.find((item) => item.id === selectedCategoryId)?.label ||
+      'هەموو کەناڵەکان'
+    );
+  }, [categoryModalItems, selectedCategoryId]);
+
+  const cycleCategory = useCallback(
+    (delta: number) => {
+      if (categoryModalItems.length <= 1) return;
+      const idx = categoryModalItems.findIndex((i) => i.id === selectedCategoryId);
+      const nextIdx =
+        idx < 0
+          ? 0
+          : (idx + delta + categoryModalItems.length) % categoryModalItems.length;
+      setSelectedCategoryId(categoryModalItems[nextIdx].id);
+      setFocusedIndex(0);
+    },
+    [categoryModalItems, selectedCategoryId]
   );
 
   const filteredChannels = useMemo(() => {
@@ -375,6 +425,10 @@ export function PlayerApp({
     win.__rebinStepChannel = (delta: number) => stepChannel(delta);
     win.__rebinHandleBack = () => {
       if (win.__rebinExitFullscreen?.()) return true;
+      if (showCategoryModal) {
+        setShowCategoryModal(false);
+        return true;
+      }
       if (showInstallModal) {
         setShowInstallModal(false);
         return true;
@@ -402,7 +456,7 @@ export function PlayerApp({
       delete win.__rebinStepChannel;
       delete win.__rebinHandleBack;
     };
-  }, [section, isVideoFullscreen, showInstallModal, showRemotePad, searchQuery, stepChannel]);
+  }, [section, isVideoFullscreen, showCategoryModal, showInstallModal, showRemotePad, searchQuery, stepChannel]);
 
   const navItems: Array<{ id: PlayerSection; label: string }> = [
     { id: 'home', label: 'سەرەکی' },
@@ -937,128 +991,118 @@ export function PlayerApp({
           </>
         )}
 
-        {/* LIVE TV IBO-STYLE 3-COLUMN TV WORKSPACE (works at 960x540 TV too!) */}
+        {/* LIVE TV SATELLITE RECEIVER WORKSPACE (matches IMG_5985 & IMG_5986 on TV and mobile) */}
         {(section === 'live' || (searchQuery.trim() && section === 'home')) && (
           <section
             className={
               isAndroidTv
                 ? 'grid grid-cols-12 gap-3 flex-1 min-h-0 items-stretch overflow-hidden'
-                : 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start'
+                : 'grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start'
             }
           >
-            {/* Categories Sidebar */}
-            <aside
-              data-tv-zone="categories"
-              className={`rounded-2xl bg-[#14151A] border border-white/10 space-y-1 overflow-y-auto ${
-                isAndroidTv
-                  ? 'col-span-2 p-2 h-full min-h-0'
-                  : 'lg:col-span-2 p-3 lg:max-h-[calc(100vh-10.5rem)]'
-              }`}
-            >
-              <div className="px-3 py-2 text-xs font-semibold text-[#A1A1AA]">پۆلەکان</div>
-              <button
-                type="button"
-                onClick={() => setSelectedCategoryId('all')}
-                className={`w-full min-h-[44px] px-3 py-2.5 rounded-xl text-sm font-medium flex items-center justify-between transition-colors tv-focusable ${
-                  selectedCategoryId === 'all'
-                    ? 'bg-[#D4AF37] text-[#09090B]'
-                    : 'text-[#E4E4E7] hover:bg-white/5'
-                }`}
-              >
-                <span>هەموو کەناڵەکان</span>
-                <span className="text-xs font-mono-nums opacity-80">{liveList.length}</span>
-              </button>
-
-              {liveCategories.map((cat) => {
-                const count = liveList.filter((c) => c.category_id === cat.id).length;
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setSelectedCategoryId(cat.id)}
-                    className={`w-full min-h-[44px] px-3 py-2.5 rounded-xl text-sm font-medium flex items-center justify-between transition-colors tv-focusable ${
-                      selectedCategoryId === cat.id
-                        ? 'bg-[#D4AF37] text-[#09090B]'
-                        : 'text-[#E4E4E7] hover:bg-white/5'
-                    }`}
-                  >
-                    <span className="truncate">{cat.name_ku}</span>
-                    <span className="text-xs font-mono-nums opacity-80">{count}</span>
-                  </button>
-                );
-              })}
-
-              <div className="pt-2 mt-2 border-t border-white/10 space-y-1">
-                <button
-                  type="button"
-                  onClick={() => setSelectedCategoryId('favorites')}
-                  className={`w-full min-h-[44px] px-3 py-2.5 rounded-xl text-sm font-medium flex items-center justify-between transition-colors tv-focusable ${
-                    selectedCategoryId === 'favorites'
-                      ? 'bg-[#D4AF37] text-[#09090B]'
-                      : 'text-[#E4E4E7] hover:bg-white/5'
-                  }`}
-                >
-                  <span className="flex items-center gap-2">
-                    <Star className="w-4 h-4" />
-                    <span>پەسەندکراوەکان</span>
-                  </span>
-                  <span className="text-xs font-mono-nums opacity-80">{favorites.length}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedCategoryId('recent')}
-                  className={`w-full min-h-[44px] px-3 py-2.5 rounded-xl text-sm font-medium flex items-center justify-between transition-colors tv-focusable ${
-                    selectedCategoryId === 'recent'
-                      ? 'bg-[#D4AF37] text-[#09090B]'
-                      : 'text-[#E4E4E7] hover:bg-white/5'
-                  }`}
-                >
-                  <span className="flex items-center gap-2">
-                    <Clock className="w-4 h-4" />
-                    <span>بینراوەکانی ئەم دواییە</span>
-                  </span>
-                  <span className="text-xs font-mono-nums opacity-80">{recentChannels.length}</span>
-                </button>
-              </div>
-            </aside>
-
-            {/* Channel List */}
+            {/* Satellite Receiver Floating Channel List Card */}
             <div
               data-tv-zone="channels"
-              className={`rounded-2xl bg-[#14151A] border border-white/10 space-y-1.5 overflow-y-auto ${
+              dir="ltr"
+              className={`rounded-3xl border border-white/25 bg-gradient-to-b from-[#6F3878] via-[#263C74] to-[#0D568C] shadow-2xl overflow-hidden flex flex-col ${
                 isAndroidTv
-                  ? 'col-span-4 p-2.5 h-full min-h-0'
-                  : 'lg:col-span-4 p-3 lg:max-h-[calc(100vh-10.5rem)]'
+                  ? 'col-span-5 h-full min-h-0'
+                  : 'lg:col-span-5 lg:max-h-[calc(100vh-10.5rem)]'
               }`}
             >
-              <div className="px-2 py-1.5 flex items-center justify-between text-xs text-[#A1A1AA]">
-                <span>لیستی کەناڵەکان</span>
-                <span className="font-mono-nums">{filteredChannels.length} کەناڵ</span>
+              {/* Header: Arrows flanking Active Category Name */}
+              <div className="px-3 sm:px-4 pt-3 pb-2 flex items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => cycleCategory(-1)}
+                  aria-label="بەشی پێشوو"
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors shrink-0 tv-focusable"
+                >
+                  <span aria-hidden="true" className="text-xs">◀</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCategoryModal(true)}
+                  className="min-w-0 flex-1 text-center text-base sm:text-lg font-extrabold text-white truncate hover:text-[#FACC15] transition-colors tv-focusable rounded-lg py-0.5"
+                >
+                  {activeCategoryLabel}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => cycleCategory(1)}
+                  aria-label="بەشی دواتر"
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors shrink-0 tv-focusable"
+                >
+                  <span aria-hidden="true" className="text-xs">▶</span>
+                </button>
               </div>
 
-              {filteredChannels.length === 0 ? (
-                <div className="py-12 px-4 text-center text-sm text-[#A1A1AA]">
-                  {catalogLoading
-                    ? 'خەریکی بارکردنی کەناڵەکانە...'
-                    : 'هێشتا هیچ کەناڵێک لەم بەشەدا زیاد نەکراوە.'}
-                </div>
-              ) : (
-                filteredChannels.map((ch, idx) => {
-                  const isActive = activeChannel?.id === ch.id;
-                  const isFocused = focusedIndex === idx;
-                  const isFav = favorites.includes(ch.id);
-                  return (
-                    <div
-                      key={ch.id}
-                      className={`w-full min-h-[56px] rounded-xl px-3 py-2 flex items-center gap-3 transition-colors ${
-                        isActive
-                          ? 'bg-[#D4AF37]/15 border border-[#D4AF37]/60'
-                          : isFocused
-                          ? 'bg-white/10 border border-[#D4AF37]/40'
-                          : 'border border-transparent hover:bg-white/5'
-                      }`}
-                    >
+              {/* Satellite Colored Remote Action Row */}
+              <div className="px-2.5 sm:px-3.5 pb-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 border-b border-white/15">
+                <button
+                  type="button"
+                  onClick={() => setShowCategoryModal(true)}
+                  className="flex-1 min-w-fit px-2.5 py-1.5 rounded-full border border-white/25 bg-white/12 hover:bg-white/20 text-white text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap tv-focusable"
+                >
+                  <span className="w-2 h-2 rounded-full bg-[#EF4444] shrink-0" aria-hidden="true" />
+                  <span>بەشەکان</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedCategoryId((prev) => (prev === 'all' ? 'all' : 'all'))
+                  }
+                  className={`px-2.5 py-1.5 rounded-full border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap tv-focusable ${
+                    selectedCategoryId === 'all'
+                      ? 'border-[#FACC15] bg-[#FACC15]/20 text-[#FDE047]'
+                      : 'border-white/20 bg-white/8 hover:bg-white/18 text-white/90'
+                  }`}
+                >
+                  <span className="w-2 h-2 rounded-full bg-[#22C55E] shrink-0" aria-hidden="true" />
+                  <span>هەموو</span>
+                </button>
+                {recentChannels.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategoryId('recent')}
+                    className={`px-2.5 py-1.5 rounded-full border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap tv-focusable ${
+                      selectedCategoryId === 'recent'
+                        ? 'border-[#FACC15] bg-[#FACC15]/20 text-[#FDE047]'
+                        : 'border-white/20 bg-white/8 hover:bg-white/18 text-white/90'
+                    }`}
+                  >
+                    <span className="w-2 h-2 rounded-full bg-[#FACC15] shrink-0" aria-hidden="true" />
+                    <span>دوایین</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRefreshing(true);
+                    void onRefreshChannels().finally(() => setRefreshing(false));
+                  }}
+                  className="px-2.5 py-1.5 rounded-full border border-white/20 bg-white/8 hover:bg-white/18 text-white/90 text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap tv-focusable"
+                >
+                  <span className="w-2 h-2 rounded-full bg-[#38BDF8] shrink-0" aria-hidden="true" />
+                  <span>{refreshing ? '...' : 'نوێکردنەوە'}</span>
+                </button>
+              </div>
+
+              {/* Scrollable 0001 Capsule Channel Rows */}
+              <div className="flex-1 min-h-0 overflow-y-auto px-2.5 sm:px-3 py-2.5 space-y-1.5 no-scrollbar">
+                {filteredChannels.length === 0 ? (
+                  <div className="py-12 px-4 text-center text-sm text-white/80">
+                    {catalogLoading
+                      ? 'خەریکی بارکردنی کەناڵەکانە...'
+                      : 'هێشتا هیچ کەناڵێک لەم بەشەدا زیاد نەکراوە.'}
+                  </div>
+                ) : (
+                  filteredChannels.map((ch, idx) => {
+                    const isActive = activeChannel?.id === ch.id;
+                    const isFocused = focusedIndex === idx;
+                    return (
                       <button
+                        key={ch.id}
                         type="button"
                         onClick={() => {
                           setFocusedIndex(idx);
@@ -1068,17 +1112,27 @@ export function PlayerApp({
                             selectChannel(ch);
                           }
                         }}
-                        className="flex-1 min-w-0 flex items-center gap-3 text-right tv-focusable rounded-lg py-0.5"
+                        className={`w-full min-h-[50px] sm:min-h-[54px] rounded-2xl px-3 py-1.5 flex items-center gap-2.5 text-left transition-all tv-focusable ${
+                          isActive
+                            ? 'border-2 border-white bg-white/20 shadow-lg'
+                            : isFocused
+                              ? 'border border-white/55 bg-white/15'
+                              : 'border border-white/15 bg-white/8 hover:bg-white/15'
+                        }`}
                       >
-                        <span className="w-7 text-xs font-mono-nums text-[#D4AF37] shrink-0">
-                          {String(ch.number).padStart(2, '0')}
+                        <span className="w-11 text-xs sm:text-sm font-mono-nums font-bold text-white/90 shrink-0">
+                          {String(ch.number).padStart(4, '0')}
                         </span>
                         <ChannelLogo src={ch.logo_url} name={ch.name} size="sm" />
                         <div className="min-w-0 flex-1">
-                          <div className="text-sm font-semibold text-[#F5F2EB] truncate">
+                          <div
+                            className={`text-sm font-bold truncate ${
+                              isActive ? 'text-[#FACC15]' : 'text-white'
+                            }`}
+                          >
                             {ch.name}
                           </div>
-                          <div className="text-[11px] text-[#A1A1AA] flex items-center gap-1.5">
+                          <div className="text-[11px] text-white/70 flex items-center gap-1.5">
                             <span>{ch.quality}</span>
                             <span aria-hidden="true">·</span>
                             <span className="truncate">
@@ -1087,21 +1141,66 @@ export function PlayerApp({
                           </div>
                         </div>
                       </button>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Satellite Receiver Footer: Category | idx/total + Live S/Q bars */}
+              <div className="px-3 sm:px-4 py-2.5 border-t border-white/15 bg-black/15 shrink-0 space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-semibold text-white/90">
+                  <span className="truncate">
+                    {activeCategoryLabel}{' '}
+                    <span className="font-mono-nums text-white/75">
+                      |{' '}
+                      {activeChannel
+                        ? Math.max(
+                            1,
+                            filteredChannels.findIndex((c) => c.id === activeChannel.id) + 1
+                          )
+                        : 0}
+                      /{filteredChannels.length}
+                    </span>
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-[11px] font-mono-nums">
+                    <span className="w-3 font-extrabold text-white">S</span>
+                    <div className="flex-1 h-2 rounded-full bg-white/15 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#FACC15] transition-all duration-300"
+                        style={{ width: `${liveSignal.strength}%` }}
+                      />
                     </div>
-                  );
-                })
-              )}
+                    <span className="w-8 text-right font-bold text-white/95">
+                      {liveSignal.strength}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px] font-mono-nums">
+                    <span className="w-3 font-extrabold text-white">Q</span>
+                    <div className="flex-1 h-2 rounded-full bg-white/15 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#22C55E] transition-all duration-300"
+                        style={{ width: `${liveSignal.quality}%` }}
+                      />
+                    </div>
+                    <span className="w-8 text-right font-bold text-white/95">
+                      {liveSignal.quality}%
+                    </span>
+                  </div>
+                </div>
+              </div>
             </div>
 
-            {/* Sticky Live Video Stage (stays visible while browsing channels) */}
+            {/* Sticky Live Video Stage (wider 7-col stage on TV & Desktop!) */}
             <div
               data-tv-zone="player"
               className={
                 isVideoFullscreen
                   ? 'fixed inset-0 z-[120] p-0 m-0 bg-black'
                   : isAndroidTv
-                  ? 'col-span-6 h-full min-h-0 flex flex-col gap-2.5'
-                  : 'lg:col-span-6 order-first lg:order-none space-y-2.5 lg:space-y-4 sticky top-[calc(env(safe-area-inset-top)+4rem)] lg:top-[calc(env(safe-area-inset-top)+5.25rem)] z-20 lg:z-10 bg-[#09090B] -mx-4 px-4 pt-2 pb-3 lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent border-b border-white/10 lg:border-b-0'
+                    ? 'col-span-7 h-full min-h-0 flex flex-col gap-2.5'
+                    : 'lg:col-span-7 order-first lg:order-none space-y-2.5 lg:space-y-4 sticky top-[calc(env(safe-area-inset-top)+4rem)] lg:top-[calc(env(safe-area-inset-top)+5.25rem)] z-20 lg:z-10 bg-[#09090B] -mx-4 px-4 pt-2 pb-3 lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent border-b border-white/10 lg:border-b-0'
               }
             >
               <VideoPlayer
@@ -1111,15 +1210,18 @@ export function PlayerApp({
                 onPrevChannel={() => stepChannel(-1)}
                 onNextChannel={() => stepChannel(1)}
                 onFullscreenChange={setIsVideoFullscreen}
+                onSignalUpdate={handleSignalUpdate}
                 fullscreenSignal={fullscreenSignal}
               />
 
               {activeChannel && !isVideoFullscreen && (
-                <div className="rounded-xl lg:rounded-2xl bg-[#14151A] border border-white/10 px-3.5 py-2.5 lg:p-5 space-y-1.5 lg:space-y-2 shrink-0">
+                <div className="rounded-xl lg:rounded-2xl bg-[#14151A] border border-white/10 px-3.5 py-2.5 lg:p-4 space-y-1.5 shrink-0">
                   <div className="flex items-center justify-between gap-4">
                     <div className="min-w-0 flex items-center gap-2.5">
-                      <h2 className="text-sm lg:text-lg font-bold text-[#F5F2EB] truncate">{activeChannel.name}</h2>
-                      <span className="text-xs font-mono-nums text-[#D4AF37] shrink-0">
+                      <h2 className="text-sm lg:text-lg font-bold text-[#F5F2EB] truncate">
+                        {activeChannel.name}
+                      </h2>
+                      <span className="text-xs font-mono-nums text-[#FACC15] shrink-0">
                         {activeChannel.quality}
                       </span>
                     </div>
@@ -1135,7 +1237,9 @@ export function PlayerApp({
                     </button>
                   </div>
                   {activeChannel.description && (
-                    <p className="hidden lg:block text-sm text-[#A1A1AA] leading-relaxed">{activeChannel.description}</p>
+                    <p className="hidden lg:block text-sm text-[#A1A1AA] leading-relaxed">
+                      {activeChannel.description}
+                    </p>
                   )}
                   <p className={`${isAndroidTv ? 'block' : 'hidden lg:block'} text-[11px] text-[#71717A]`}>
                     بۆ پڕشاشە: دووبارە OK لەسەر هەمان کەناڵ یان دوگمەی پڕشاشە دابگرە.
@@ -1451,6 +1555,18 @@ export function PlayerApp({
           </div>
         </div>
       )}
+
+      {/* Satellite Receiver Category Picker Modal (matches IMG_5986) */}
+      <SatelliteCategoryModal
+        open={showCategoryModal}
+        items={categoryModalItems}
+        selectedId={selectedCategoryId}
+        onSelect={(id) => {
+          setSelectedCategoryId(id);
+          setFocusedIndex(0);
+        }}
+        onClose={() => setShowCategoryModal(false)}
+      />
     </div>
   );
 }

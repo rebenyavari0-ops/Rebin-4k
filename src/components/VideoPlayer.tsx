@@ -34,6 +34,7 @@ interface VideoPlayerProps {
   onPrevChannel?: () => void;
   onNextChannel?: () => void;
   onFullscreenChange?: (isFullscreen: boolean) => void;
+  onSignalUpdate?: (strength: number, quality: number) => void;
   fullscreenSignal?: number;
   compact?: boolean;
 }
@@ -97,6 +98,7 @@ export function VideoPlayer({
   onPrevChannel,
   onNextChannel,
   onFullscreenChange,
+  onSignalUpdate,
   fullscreenSignal = 0,
   compact = false,
 }: VideoPlayerProps) {
@@ -348,12 +350,13 @@ export function VideoPlayer({
         signalStrength,
         signalQuality,
       }));
+      onSignalUpdate?.(signalStrength, signalQuality);
     };
 
     sampleMeta();
     const timer = window.setInterval(sampleMeta, 1500);
     return () => window.clearInterval(timer);
-  }, [channel?.id]);
+  }, [channel?.id, onSignalUpdate]);
 
   useEffect(() => {
     const video = videoRef.current;
