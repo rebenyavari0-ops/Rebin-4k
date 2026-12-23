@@ -103,7 +103,7 @@ export function rewriteM3u8Playlist(playlistText: string, baseForRelative: strin
     const trimmed = line.trim();
     if (!trimmed) return line;
     if (trimmed.startsWith('#')) {
-      return trimmed.replace(/URI=(["'])([^"']+)\1/g, (_match, quote: string, uri: string) => {
+      return trimmed.replace(/URI=(["']?)([^"'\s,]+)\1/g, (_match, quote: string, uri: string) => {
         try {
           const abs = new URL(uri, baseForRelative).href;
           return `URI=${quote}/api/stream-proxy?url=${encodeURIComponent(abs)}${quote}`;
@@ -324,6 +324,15 @@ export async function handleStreamProxyRequest(
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
       res.setHeader('Cache-Control', 'no-cache');
       res.end(rewritten);
+      return;
+    }
+
+    // Reject HTML webpages (e.g. play.php web players) instead of feeding HTML to <video>
+    if (!definitelyBinaryMedia && lowerType.includes('text/html') && !startsWithExtM3u(first.value)) {
+      await reader.cancel().catch(() => {});
+      res.statusCode = 415;
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.end('URL returned an HTML webpage instead of a video stream');
       return;
     }
 

@@ -103,7 +103,7 @@ type PlaybackModeCacheEntry =
   | 'mpegts-direct'
   | 'mpegts-proxy';
 
-const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v2';
+const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v3';
 const MODE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MODE_CACHE_MAX_ENTRIES = 160;
 
@@ -247,6 +247,7 @@ export function VideoPlayer({
     forceNative: boolean;
     forceHls: boolean;
     forceMpegTs: boolean;
+    hevcNativeHandOff: boolean;
     disableXtreamHls: boolean;
     triedProxy: boolean;
     triedMpegTsDirect: boolean;
@@ -260,6 +261,7 @@ export function VideoPlayer({
     forceNative: false,
     forceHls: false,
     forceMpegTs: false,
+    hevcNativeHandOff: false,
     disableXtreamHls: false,
     triedProxy: false,
     triedMpegTsDirect: false,
@@ -299,6 +301,7 @@ export function VideoPlayer({
       (!cachedMode && isIosDevice),
     forceHls: cachedMode === 'hls-direct' || cachedMode === 'hls-proxy',
     forceMpegTs: cachedMode === 'mpegts-direct' || cachedMode === 'mpegts-proxy',
+    hevcNativeHandOff: false,
     disableXtreamHls: false,
     triedProxy: cachedMode === 'hls-proxy' || cachedMode === 'mpegts-proxy',
     triedMpegTsDirect: cachedMode === 'mpegts-direct',
@@ -313,6 +316,7 @@ export function VideoPlayer({
     forceNative,
     forceHls,
     forceMpegTs,
+    hevcNativeHandOff,
     disableXtreamHls,
     triedProxy,
     triedMpegTsDirect,
@@ -615,11 +619,17 @@ export function VideoPlayer({
       if (effectiveProxy && statusCode === 404) {
         return 'پرۆکسی پەخش لەسەر سێرڤەر هێشتا چالاک نەکراوە. تکایە لە AI Studio دوگمەی GitHub Sync دابگرە تا لینکەکانی HTTP و کەناڵە داخراوەکان کاربکەن.';
       }
+      if (statusCode === 415) {
+        return 'ئەم لینکە پەڕەی وێبە (HTML)، لینکی ڕاستەوخۆی پەخشی ڤیدیۆ نییە.';
+      }
       if (statusCode === 429) {
         return 'سێرڤەری ئەم کەناڵە قەرەباڵغە یان سنووری هێڵی پڕ بووە (کۆدی 429). کەمێکی تر هەوڵبدەرەوە.';
       }
       if (statusCode === 403 || statusCode === 401) {
-        return 'سێرڤەری ئەم کەناڵە ڕێگە بە پەخش لە وێبگەڕ نادات (کۆدی ' + statusCode + ').';
+        return 'سێرڤەری ئەم کەناڵە ڕێگە بە پەخش نادات یان لینکەکە داخراوە/بەسەرچووە (کۆدی ' + statusCode + ').';
+      }
+      if (statusCode && statusCode >= 500) {
+        return 'سێرڤەری ئەم کەناڵە لە ئێستادا لەکارکەوتووە یان وەڵام ناداتەوە (کۆدی ' + statusCode + ').';
       }
       if (statusCode && statusCode >= 400) {
         return 'ئەم کەناڵە لە سەرچاوەکەوە لەکارکەوتووە یان لینکەکە بەسەرچووە (کۆدی ' + statusCode + ').';
@@ -669,7 +679,7 @@ export function VideoPlayer({
       return false;
     };
 
-    const tryNativeFallback = (): boolean => {
+    const tryNativeFallback = (isHevc = false): boolean => {
       // On Android TV WebView, try direct native <video src="..."> first so Android's
       // hardware MediaCodec decodes HEVC/H.265/1080p50 directly from the TV's own IP.
       if (isAndroidTvWebView && !triedNativeDirect) {
@@ -677,6 +687,7 @@ export function VideoPlayer({
           forceNative: true,
           forceHls: false,
           forceMpegTs: false,
+          hevcNativeHandOff: isHevc,
           bypassProxy: true,
           useProxy: false,
           triedNativeDirect: true,
@@ -688,6 +699,7 @@ export function VideoPlayer({
           forceNative: true,
           forceHls: false,
           forceMpegTs: false,
+          hevcNativeHandOff: isHevc,
           useProxy: false,
           triedNativeDirect: true,
         }));
@@ -698,6 +710,7 @@ export function VideoPlayer({
           forceNative: true,
           forceHls: false,
           forceMpegTs: false,
+          hevcNativeHandOff: isHevc,
           bypassProxy: false,
           useProxy: true,
           triedNativeProxy: true,
@@ -880,9 +893,11 @@ export function VideoPlayer({
       let networkRetryAttempts = 0;
 
       // Fixed crisp quality on TV & mobile:
-      // lock immediately to the highest compatible resolution (4K / 1080p / 720p)
-      // so picture quality never suddenly drops or flickers mid-stream.
+      // autoStartLoad: false prevents hls.js from ever fetching a blurry SD/576p first fragment;
+      // MANIFEST_PARSED locks immediately to the highest compatible resolution (4K / 1080p / 720p)
+      // and ONLY then calls startLoad(-1).
       const hls = new Hls({
+        autoStartLoad: false,
         enableWorker: !isAndroidTvWebView,
         enableSoftwareAES: true,
         lowLatencyMode: false,
@@ -899,19 +914,22 @@ export function VideoPlayer({
         maxMaxBufferLength: isAndroidTvWebView ? 32 : 36,
         maxBufferSize: isAndroidTvWebView ? 80 * 1000 * 1000 : 90 * 1000 * 1000,
         backBufferLength: isAndroidTvWebView ? 10 : 14,
-        manifestLoadingTimeOut: 4500,
+        manifestLoadingTimeOut: 5000,
         manifestLoadingMaxRetry: 1,
         manifestLoadingRetryDelay: 150,
-        levelLoadingTimeOut: 4500,
+        levelLoadingTimeOut: 5000,
         levelLoadingMaxRetry: 1,
         levelLoadingRetryDelay: 150,
-        fragLoadingTimeOut: 8000,
+        fragLoadingTimeOut: 9000,
         fragLoadingMaxRetry: 2,
         fragLoadingRetryDelay: 200,
       });
       hlsRef.current = hls;
       hls.loadSource(resolvedUrl);
       hls.attachMedia(video);
+
+      let lockedLevelIdx = -1;
+      const triedFailedLevels = new Set<number>();
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
         hls.autoLevelCapping = -1;
@@ -926,7 +944,7 @@ export function VideoPlayer({
             // Android TV WebView MSE often plays ONLY audio on HEVC/H.265 (e.g. fMP4 hvc1/hev1)
             // even when isTypeSupported claims support; hand off immediately to native hardware decoder!
             if (isAndroidTvWebView || !browserMseSupportsHevc(firstVideoCodec)) {
-              if (tryNativeFallback()) return;
+              if (tryNativeFallback(true)) return;
             }
           }
           if (data.levels.length > 1) {
@@ -945,13 +963,16 @@ export function VideoPlayer({
             if (bestIdx < 0) {
               bestIdx = data.levels.length - 1;
             }
-            // Lock strictly to the sharpest quality level so resolution never jumps mid-watch
+            lockedLevelIdx = bestIdx;
+            // Lock strictly BEFORE startLoad so zero blurry SD/576p frames are ever fetched
             hls.startLevel = bestIdx;
             hls.loadLevel = bestIdx;
             hls.nextLevel = bestIdx;
             hls.currentLevel = bestIdx;
+            hls.nextAutoLevel = bestIdx;
           }
         }
+        hls.startLoad(-1);
         setIsLoading(false);
         attemptPlay();
       });
@@ -982,13 +1003,48 @@ export function VideoPlayer({
         // Incompatible codec (e.g., HEVC / hvc1 / hev1 on Android TV WebView MSE):
         // jump straight to native hardware <video> decoder instead of looping MSE recovery.
         if (data.details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {
-          if (tryNativeFallback()) return;
+          if (tryNativeFallback(true)) return;
           setIsLoading(false);
           setErrorMsg('فۆرمات یان کۆدێکی دەنگ/وێنەی ئەم کەناڵە لەم تیڤییەدا پشتگیری ناکرێت.');
           return;
         }
 
+        // If a locked top-tier sub-playlist returned 404/5xx, try the next highest healthy tier
+        if (
+          data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR &&
+          lockedLevelIdx >= 0 &&
+          hls.levels &&
+          hls.levels.length > 1
+        ) {
+          triedFailedLevels.add(lockedLevelIdx);
+          let nextBest = -1;
+          let nextBestScore = -1;
+          hls.levels.forEach((lvl, idx) => {
+            if (triedFailedLevels.has(idx)) return;
+            const codec = `${lvl.videoCodec || ''} ${lvl.codecSet || ''}`;
+            if (isHevcCodecString(codec) && isAndroidTvWebView) return;
+            const score = (lvl.height || 0) * 1000000 + (lvl.bitrate || 0);
+            if (score > nextBestScore) {
+              nextBestScore = score;
+              nextBest = idx;
+            }
+          });
+          if (nextBest >= 0) {
+            lockedLevelIdx = nextBest;
+            hls.loadLevel = nextBest;
+            hls.nextLevel = nextBest;
+            hls.currentLevel = nextBest;
+            hls.startLoad(-1);
+            return;
+          }
+        }
+
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          if (statusCode === 415) {
+            setIsLoading(false);
+            setErrorMsg(buildErrorMessage(415));
+            return;
+          }
           if (!effectiveProxy && !triedProxy) {
             updateChannelFlags(() => ({ useProxy: true, bypassProxy: false, triedProxy: true }));
             return;
@@ -1084,8 +1140,8 @@ export function VideoPlayer({
       const nextTriedDirect = triedNativeDirect || !effectiveProxy;
       const nextTriedProxy = triedNativeProxy || effectiveProxy;
 
-      // 1. On iOS/TV, if direct native failed and hls.js is supported, try hls-direct (HTTPS) or hls-proxy
-      if (!effectiveProxy && Hls.isSupported() && !isDirectVideoExt) {
+      // 1. If we did NOT hand off from hls.js due to HEVC, allow trying hls.js once if direct native failed
+      if (!hevcNativeHandOff && !effectiveProxy && Hls.isSupported() && !isDirectVideoExt) {
         if (!needsMixedContentProxy && !forceHls) {
           updateChannelFlags(() => ({
             forceNative: false,
@@ -1138,6 +1194,7 @@ export function VideoPlayer({
           disableXtreamHls: true,
           forceNative: isIosDevice,
           forceHls: false,
+          hevcNativeHandOff: false,
           bypassProxy: false,
           useProxy: false,
           triedNativeDirect: false,
@@ -1154,12 +1211,12 @@ export function VideoPlayer({
       );
     };
 
-    // Fast 4s startup watchdog so silent hangs on Android TV / iOS fall back instead of spinning forever
+    // 7s startup watchdog so heavy 1080p50 / HEVC / 10s-segment streams never abort prematurely on TV
     let watchdogTimer = window.setTimeout(() => {
       if (!settled && video.readyState < 2) {
         advanceNativeFallback();
       }
-    }, 4000);
+    }, 7000);
 
     const handleReady = () => {
       settled = true;
