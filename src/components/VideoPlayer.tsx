@@ -272,7 +272,7 @@ export function VideoPlayer({
   const [streamMeta, setStreamMeta] = useState<LiveStreamMeta>(EMPTY_STREAM_META);
   const osdTimerRef = useRef<number>(0);
 
-  const revealOsd = (durationMs = 5000) => {
+  const revealOsd = (durationMs = 3200) => {
     setShowOsd(true);
     if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
     osdTimerRef.current = window.setTimeout(() => {
@@ -389,7 +389,7 @@ export function VideoPlayer({
       setAutoMuted(false);
     }
     if (channel) {
-      revealOsd(5000);
+      revealOsd(3200);
     }
     return () => {
       if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
@@ -879,9 +879,9 @@ export function VideoPlayer({
       let mediaRecoveryAttempts = 0;
       let networkRetryAttempts = 0;
 
-      // Fast-open adaptive startup on TV & mobile:
-      // launch on a light balanced level so frame #1 appears quickly even on 10s Sports segments,
-      // then ramp straight up to full 1080p/4K automatically on the very next segment.
+      // Fixed crisp quality on TV & mobile:
+      // lock immediately to the highest compatible resolution (4K / 1080p / 720p)
+      // so picture quality never suddenly drops or flickers mid-stream.
       const hls = new Hls({
         enableWorker: !isAndroidTvWebView,
         enableSoftwareAES: true,
@@ -890,22 +890,22 @@ export function VideoPlayer({
         startLevel: -1,
         startFragPrefetch: true,
         capLevelToPlayerSize: false,
-        abrEwmaDefaultEstimate: isAndroidTvWebView ? 3_500_000 : 2_200_000,
-        abrBandWidthFactor: 0.95,
-        abrBandWidthUpFactor: 0.92,
-        abrEwmaFastLive: 1.5,
-        abrEwmaSlowLive: 3.5,
-        maxBufferLength: isAndroidTvWebView ? 10 : 12,
-        maxMaxBufferLength: isAndroidTvWebView ? 22 : 26,
-        maxBufferSize: isAndroidTvWebView ? 48 * 1000 * 1000 : 60 * 1000 * 1000,
-        backBufferLength: isAndroidTvWebView ? 8 : 12,
+        abrEwmaDefaultEstimate: 12_000_000,
+        abrBandWidthFactor: 0.98,
+        abrBandWidthUpFactor: 0.98,
+        abrEwmaFastLive: 3.0,
+        abrEwmaSlowLive: 8.0,
+        maxBufferLength: isAndroidTvWebView ? 16 : 18,
+        maxMaxBufferLength: isAndroidTvWebView ? 32 : 36,
+        maxBufferSize: isAndroidTvWebView ? 80 * 1000 * 1000 : 90 * 1000 * 1000,
+        backBufferLength: isAndroidTvWebView ? 10 : 14,
         manifestLoadingTimeOut: 4500,
         manifestLoadingMaxRetry: 1,
         manifestLoadingRetryDelay: 150,
         levelLoadingTimeOut: 4500,
         levelLoadingMaxRetry: 1,
         levelLoadingRetryDelay: 150,
-        fragLoadingTimeOut: 7000,
+        fragLoadingTimeOut: 8000,
         fragLoadingMaxRetry: 2,
         fragLoadingRetryDelay: 200,
       });
@@ -930,19 +930,26 @@ export function VideoPlayer({
             }
           }
           if (data.levels.length > 1) {
-            // Prefer non-HEVC crisp tier (~480p-720p) for instant fast opening,
-            // then autoLevelEnabled climbs immediately to FHD/4K as bandwidth is measured.
-            let fastIdx = 0;
-            let bestFastHeight = 0;
+            let bestIdx = -1;
+            let bestScore = -1;
             levelsWithCodec.forEach(({ lvl, codec }, idx) => {
-              const h = lvl.height || 0;
               if (isHevcCodecString(codec) && isAndroidTvWebView) return;
-              if (h >= 480 && h <= 720 && h >= bestFastHeight) {
-                bestFastHeight = h;
-                fastIdx = idx;
+              const h = lvl.height || 0;
+              const br = lvl.bitrate || 0;
+              const score = h * 1000000 + br;
+              if (score > bestScore) {
+                bestScore = score;
+                bestIdx = idx;
               }
             });
-            hls.startLevel = fastIdx;
+            if (bestIdx < 0) {
+              bestIdx = data.levels.length - 1;
+            }
+            // Lock strictly to the sharpest quality level so resolution never jumps mid-watch
+            hls.startLevel = bestIdx;
+            hls.loadLevel = bestIdx;
+            hls.nextLevel = bestIdx;
+            hls.currentLevel = bestIdx;
           }
         }
         setIsLoading(false);
@@ -1496,16 +1503,16 @@ export function VideoPlayer({
   }
 
   const activeFullscreen = cssFullscreen || isFullscreen;
-  const showSatelliteBar = Boolean(showOsd || !isPlaying || errorMsg);
+  const showSatelliteBar = Boolean(showOsd || errorMsg || (!isPlaying && userPausedRef.current));
 
   return (
     <div
       ref={containerRef}
       onPointerMove={() => {
-        if (channel) revealOsd(4500);
+        if (!isAndroidTvWebView && channel) revealOsd(3200);
       }}
       onTouchStart={() => {
-        if (channel) revealOsd(5000);
+        if (channel) revealOsd(3200);
       }}
       className={`overflow-hidden bg-black group ${
         cssFullscreen
@@ -1519,10 +1526,10 @@ export function VideoPlayer({
         preload="auto"
         onClick={() => {
           if (activeFullscreen && !showOsd && isPlaying) {
-            revealOsd(5000);
+            revealOsd(3200);
             return;
           }
-          revealOsd(5000);
+          revealOsd(3200);
           togglePlay();
         }}
         onPlay={() => setIsPlaying(true)}
@@ -1666,7 +1673,7 @@ export function VideoPlayer({
             ? 'px-5 pb-4 sm:px-7 sm:pb-5'
             : 'pb-2 px-2 sm:pb-3 sm:px-3'
         } ${
-          showSatelliteBar ? 'opacity-100' : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto'
+          showSatelliteBar ? 'opacity-100 visible' : 'opacity-0 invisible pointer-events-none'
         }`}
       >
         {/* Slim Player Controls Row */}

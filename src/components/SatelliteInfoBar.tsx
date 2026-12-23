@@ -231,7 +231,7 @@ export function SatelliteInfoBar({ channel, meta, compact = false }: SatelliteIn
           </div>
 
           {/* Row 2: Satellite Technical Format Badges */}
-          <div className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar">
+          <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 overflow-hidden">
             {badges.map((badge) => (
               <span
                 key={badge.label}

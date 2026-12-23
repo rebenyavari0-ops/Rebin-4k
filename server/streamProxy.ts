@@ -121,7 +121,7 @@ export function rewriteM3u8Playlist(playlistText: string, baseForRelative: strin
       return line;
     }
   });
-  return rewrittenLines.join('\n');
+  return sortMasterVariantsHighestFirst(rewrittenLines).join('\n');
 }
 
 function startsWithExtM3u(chunk: Uint8Array): boolean {
