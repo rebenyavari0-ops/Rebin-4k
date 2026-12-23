@@ -103,7 +103,7 @@ type PlaybackModeCacheEntry =
   | 'mpegts-direct'
   | 'mpegts-proxy';
 
-const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v3';
+const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v4';
 const MODE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MODE_CACHE_MAX_ENTRIES = 160;
 
@@ -273,6 +273,7 @@ export function VideoPlayer({
   const [showOsd, setShowOsd] = useState(false);
   const [streamMeta, setStreamMeta] = useState<LiveStreamMeta>(EMPTY_STREAM_META);
   const osdTimerRef = useRef<number>(0);
+  const lastReportedSignalRef = useRef<{ s: number; q: number }>({ s: -1, q: -1 });
 
   const revealOsd = (durationMs = 3200) => {
     setShowOsd(true);
@@ -288,13 +289,23 @@ export function VideoPlayer({
   const cachedEntry = modeCacheKey ? channelModeCacheRef.current?.get(modeCacheKey) : undefined;
   const cachedMode = cachedEntry?.mode;
 
+  const preferDirectOnTv =
+    isAndroidTvWebView &&
+    !cachedMode &&
+    Boolean(originalStreamUrl) &&
+    !originalStreamUrl.toLowerCase().includes('/api/stream-proxy');
+
   const defaultFlags = {
     id: activeChannelId,
     useProxy:
       cachedMode === 'native-proxy' ||
       cachedMode === 'hls-proxy' ||
       cachedMode === 'mpegts-proxy',
-    bypassProxy: cachedMode === 'native-direct' || cachedMode === 'mpegts-direct',
+    bypassProxy:
+      preferDirectOnTv ||
+      cachedMode === 'native-direct' ||
+      cachedMode === 'mpegts-direct' ||
+      cachedMode === 'hls-direct',
     forceNative:
       cachedMode === 'native-direct' ||
       cachedMode === 'native-proxy' ||
@@ -385,7 +396,9 @@ export function VideoPlayer({
 
   useEffect(() => {
     setErrorMsg(null);
+    setIsPlaying(false);
     setStreamMeta(EMPTY_STREAM_META);
+    lastReportedSignalRef.current = { s: -1, q: -1 };
     userPausedRef.current = false;
     // Try playing each newly selected channel with sound unless user manually muted
     if (!userMutedRef.current) {
@@ -484,21 +497,55 @@ export function VideoPlayer({
         );
       }
 
-      setStreamMeta((prev) => ({
-        width: width || prev.width,
-        height: height || prev.height,
-        videoCodec: videoCodec || prev.videoCodec,
-        audioCodec: audioCodec || prev.audioCodec,
-        frameRate: frameRate || prev.frameRate,
-        isHdr: isHdr || prev.isHdr,
-        signalStrength,
-        signalQuality,
-      }));
-      onSignalUpdate?.(signalStrength, signalQuality);
+      const roundedStrength = signalStrength > 0 ? Math.min(99, Math.round(signalStrength / 5) * 5) : 0;
+      const roundedQuality = signalQuality > 0 ? Math.min(99, Math.round(signalQuality / 5) * 5) : 0;
+
+      setStreamMeta((prev) => {
+        const nextWidth = width || prev.width;
+        const nextHeight = height || prev.height;
+        const nextVideoCodec = videoCodec || prev.videoCodec;
+        const nextAudioCodec = audioCodec || prev.audioCodec;
+        const nextFrameRate = frameRate || prev.frameRate;
+        const nextIsHdr = isHdr || prev.isHdr;
+        if (
+          prev.width === nextWidth &&
+          prev.height === nextHeight &&
+          prev.videoCodec === nextVideoCodec &&
+          prev.audioCodec === nextAudioCodec &&
+          prev.frameRate === nextFrameRate &&
+          prev.isHdr === nextIsHdr &&
+          prev.signalStrength === roundedStrength &&
+          prev.signalQuality === roundedQuality
+        ) {
+          return prev;
+        }
+        return {
+          width: nextWidth,
+          height: nextHeight,
+          videoCodec: nextVideoCodec,
+          audioCodec: nextAudioCodec,
+          frameRate: nextFrameRate,
+          isHdr: nextIsHdr,
+          signalStrength: roundedStrength,
+          signalQuality: roundedQuality,
+        };
+      });
+
+      const lastSig = lastReportedSignalRef.current;
+      if (
+        lastSig.s === -1 ||
+        Math.abs(lastSig.s - roundedStrength) >= 5 ||
+        Math.abs(lastSig.q - roundedQuality) >= 5 ||
+        (roundedStrength === 0 && lastSig.s !== 0) ||
+        (roundedQuality === 0 && lastSig.q !== 0)
+      ) {
+        lastReportedSignalRef.current = { s: roundedStrength, q: roundedQuality };
+        onSignalUpdate?.(roundedStrength, roundedQuality);
+      }
     };
 
     sampleMeta();
-    const timer = window.setInterval(sampleMeta, 1500);
+    const timer = window.setInterval(sampleMeta, 2500);
     return () => window.clearInterval(timer);
   }, [channel?.id, onSignalUpdate]);
 
@@ -740,12 +787,12 @@ export function VideoPlayer({
         {
           enableWorker: false,
           enableStashBuffer: true,
-          stashInitialSize: 48 * 1024,
+          stashInitialSize: 256 * 1024,
           lazyLoad: false,
           liveBufferLatencyChasing: false,
           autoCleanupSourceBuffer: true,
-          autoCleanupMaxBackwardDuration: 16,
-          autoCleanupMinBackwardDuration: 8,
+          autoCleanupMaxBackwardDuration: 24,
+          autoCleanupMinBackwardDuration: 12,
         }
       );
       mpegtsRef.current = player;
@@ -815,7 +862,7 @@ export function VideoPlayer({
         if (!settled && video.readyState < 2) {
           advanceMpegTsFallback();
         }
-      }, 5000);
+      }, 7000);
 
       const handleReady = () => {
         settled = true;
@@ -853,8 +900,14 @@ export function VideoPlayer({
         }
       }, 750);
 
-      player.on(mpegts.Events.ERROR, () => {
-        advanceMpegTsFallback();
+      player.on(mpegts.Events.ERROR, (errorType) => {
+        if (
+          errorType === mpegts.ErrorTypes.NETWORK_ERROR ||
+          errorType === mpegts.ErrorTypes.MEDIA_ERROR ||
+          !settled
+        ) {
+          advanceMpegTsFallback();
+        }
       });
       player.on(mpegts.Events.MEDIA_INFO, () => {
         handleReady();
@@ -892,37 +945,39 @@ export function VideoPlayer({
       let mediaRecoveryAttempts = 0;
       let networkRetryAttempts = 0;
 
-      // Fixed crisp quality on TV & mobile:
+      // Fixed crisp VLC-grade playback on TV & mobile:
       // autoStartLoad: false prevents hls.js from ever fetching a blurry SD/576p first fragment;
-      // MANIFEST_PARSED locks immediately to the highest compatible resolution (4K / 1080p / 720p)
-      // and ONLY then calls startLoad(-1).
+      // MANIFEST_PARSED pins strictly to the highest compatible resolution (4K / 1080p / 720p)
+      // and ONLY then calls startLoad(-1). Web Worker offloads demuxing off the TV main thread.
       const hls = new Hls({
         autoStartLoad: false,
-        enableWorker: !isAndroidTvWebView,
+        enableWorker: typeof Worker !== 'undefined',
         enableSoftwareAES: true,
         lowLatencyMode: false,
-        liveSyncDurationCount: 2,
+        liveSyncDurationCount: 3,
+        liveMaxLatencyDurationCount: 10,
         startLevel: -1,
         startFragPrefetch: true,
         capLevelToPlayerSize: false,
-        abrEwmaDefaultEstimate: 12_000_000,
-        abrBandWidthFactor: 0.98,
-        abrBandWidthUpFactor: 0.98,
+        abrEwmaDefaultEstimate: 50_000_000,
+        abrBandWidthFactor: 0.99,
+        abrBandWidthUpFactor: 0.99,
         abrEwmaFastLive: 3.0,
         abrEwmaSlowLive: 8.0,
-        maxBufferLength: isAndroidTvWebView ? 16 : 18,
-        maxMaxBufferLength: isAndroidTvWebView ? 32 : 36,
-        maxBufferSize: isAndroidTvWebView ? 80 * 1000 * 1000 : 90 * 1000 * 1000,
-        backBufferLength: isAndroidTvWebView ? 10 : 14,
-        manifestLoadingTimeOut: 5000,
+        maxBufferLength: 30,
+        maxMaxBufferLength: 60,
+        maxBufferSize: 120 * 1000 * 1000,
+        backBufferLength: 15,
+        maxBufferHole: 0.5,
+        manifestLoadingTimeOut: 6500,
         manifestLoadingMaxRetry: 1,
         manifestLoadingRetryDelay: 150,
-        levelLoadingTimeOut: 5000,
+        levelLoadingTimeOut: 6500,
         levelLoadingMaxRetry: 1,
         levelLoadingRetryDelay: 150,
-        fragLoadingTimeOut: 9000,
-        fragLoadingMaxRetry: 2,
-        fragLoadingRetryDelay: 200,
+        fragLoadingTimeOut: 12000,
+        fragLoadingMaxRetry: 3,
+        fragLoadingRetryDelay: 250,
       });
       hlsRef.current = hls;
       hls.loadSource(resolvedUrl);
@@ -952,9 +1007,11 @@ export function VideoPlayer({
             let bestScore = -1;
             levelsWithCodec.forEach(({ lvl, codec }, idx) => {
               if (isHevcCodecString(codec) && isAndroidTvWebView) return;
+              const w = lvl.width || 0;
               const h = lvl.height || 0;
+              const pixels = w > 0 && h > 0 ? w * h : h > 0 ? Math.round(h * h * 1.78) : 0;
               const br = lvl.bitrate || 0;
-              const score = h * 1000000 + br;
+              const score = pixels * 1_000_000 + br;
               if (score > bestScore) {
                 bestScore = score;
                 bestIdx = idx;
@@ -964,17 +1021,22 @@ export function VideoPlayer({
               bestIdx = data.levels.length - 1;
             }
             lockedLevelIdx = bestIdx;
-            // Lock strictly BEFORE startLoad so zero blurry SD/576p frames are ever fetched
+            // Pin strictly BEFORE startLoad so zero blurry SD/576p frames are ever fetched
+            // and ABR never downgrades quality during temporary Wi-Fi dips
             hls.startLevel = bestIdx;
-            hls.loadLevel = bestIdx;
-            hls.nextLevel = bestIdx;
+            hls.autoLevelCapping = bestIdx;
             hls.currentLevel = bestIdx;
-            hls.nextAutoLevel = bestIdx;
           }
         }
         hls.startLoad(-1);
         setIsLoading(false);
         attemptPlay();
+      });
+
+      hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+        if (lockedLevelIdx >= 0 && data.level !== lockedLevelIdx && !triedFailedLevels.has(lockedLevelIdx)) {
+          hls.currentLevel = lockedLevelIdx;
+        }
       });
 
       // Detect audio-only / black screen while hls.js is playing (e.g. HEVC video dropped by MSE)
@@ -1023,7 +1085,10 @@ export function VideoPlayer({
             if (triedFailedLevels.has(idx)) return;
             const codec = `${lvl.videoCodec || ''} ${lvl.codecSet || ''}`;
             if (isHevcCodecString(codec) && isAndroidTvWebView) return;
-            const score = (lvl.height || 0) * 1000000 + (lvl.bitrate || 0);
+            const w = lvl.width || 0;
+            const h = lvl.height || 0;
+            const pixels = w > 0 && h > 0 ? w * h : h > 0 ? Math.round(h * h * 1.78) : 0;
+            const score = pixels * 1_000_000 + (lvl.bitrate || 0);
             if (score > nextBestScore) {
               nextBestScore = score;
               nextBest = idx;
@@ -1031,8 +1096,7 @@ export function VideoPlayer({
           });
           if (nextBest >= 0) {
             lockedLevelIdx = nextBest;
-            hls.loadLevel = nextBest;
-            hls.nextLevel = nextBest;
+            hls.autoLevelCapping = nextBest;
             hls.currentLevel = nextBest;
             hls.startLoad(-1);
             return;

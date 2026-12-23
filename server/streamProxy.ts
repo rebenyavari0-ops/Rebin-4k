@@ -14,7 +14,7 @@ const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const VLC_USER_AGENT = 'VLC/3.0.20 LibVLC/3.0.20';
 
-const UA_ORDER: UaProfile[] = ['player', 'iptv', 'browser', 'vlc'];
+const UA_ORDER: UaProfile[] = ['vlc', 'iptv', 'browser', 'player'];
 
 const playlistCache = new Map<string, { body: string; expiresAt: number }>();
 const hostPreferredUa = new Map<string, UaProfile>();
@@ -54,10 +54,11 @@ function getUaString(profile: UaProfile): string {
 }
 
 function scoreStreamVariant(infLine: string): number {
-  const resMatch = infLine.match(/RESOLUTION=(\d+)x(\d+)/i);
-  const bwMatch = infLine.match(/(?:^|,)BANDWIDTH=(\d+)/i);
+  const resMatch = infLine.match(/RESOLUTION=\s*(\d+)x(\d+)/i);
+  const bwMatch = infLine.match(/(?:^|,)BANDWIDTH=\s*(\d+)/i);
+  const avgBwMatch = infLine.match(/(?:^|,)AVERAGE-BANDWIDTH=\s*(\d+)/i);
   const pixels = resMatch ? Number(resMatch[1]) * Number(resMatch[2]) : 0;
-  const bandwidth = bwMatch ? Number(bwMatch[1]) : 0;
+  const bandwidth = bwMatch ? Number(bwMatch[1]) : avgBwMatch ? Number(avgBwMatch[1]) : 0;
   return pixels > 0 ? pixels * 1000000 + bandwidth : bandwidth;
 }
 
@@ -181,7 +182,7 @@ export async function handleStreamProxyRequest(
     const buildHeaders = (profile: UaProfile, origin?: string): Record<string, string> => ({
       'User-Agent': getUaString(profile),
       Accept: '*/*',
-      ...(profile === 'vlc' && origin ? { Referer: `${origin}/`, Origin: origin } : {}),
+      ...(profile === 'browser' && origin ? { Referer: `${origin}/`, Origin: origin } : {}),
       ...(rangeHeader ? { Range: rangeHeader } : {}),
     });
 
