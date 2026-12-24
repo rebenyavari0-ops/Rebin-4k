@@ -53,13 +53,31 @@ function getUaString(profile: UaProfile): string {
   return PLAYER_USER_AGENT;
 }
 
-function scoreStreamVariant(infLine: string): number {
+function getVariantCodecTier(infLine: string): number {
+  const codecsMatch = infLine.match(/(?:^|,)CODECS=(?:"([^"]*)"|([^,\s]*))/i);
+  const nameMatch = infLine.match(/(?:^|,)(?:NAME|VIDEO)=(?:"([^"]*)"|([^,\s]*))/i);
+  const codecText = `${codecsMatch?.[1] || codecsMatch?.[2] || ''} ${nameMatch?.[1] || nameMatch?.[2] || ''}`.toLowerCase();
+
+  // Tier 2: Non-HEVC (H.264/AVC or unspecified) — safest across Android TV WebView, iOS Safari, and desktop browsers
+  if (!codecText || !/\b(hvc1|hev1|hevc|h\.?265)\b/i.test(codecText)) {
+    return 2;
+  }
+  // Tier 1: HEVC hvc1 — natively supported by Apple iOS/macOS Safari and newer Android TVs
+  if (/\bhvc1\b/i.test(codecText) && !/\bhev1\b/i.test(codecText)) {
+    return 1;
+  }
+  // Tier 0: HEVC hev1 / generic H.265 — often plays audio-only on iOS Safari and WebView MSE
+  return 0;
+}
+
+function scoreStreamVariant(infLine: string): { tier: number; quality: number } {
   const resMatch = infLine.match(/RESOLUTION=\s*(\d+)x(\d+)/i);
   const bwMatch = infLine.match(/(?:^|,)BANDWIDTH=\s*(\d+)/i);
   const avgBwMatch = infLine.match(/(?:^|,)AVERAGE-BANDWIDTH=\s*(\d+)/i);
   const pixels = resMatch ? Number(resMatch[1]) * Number(resMatch[2]) : 0;
   const bandwidth = bwMatch ? Number(bwMatch[1]) : avgBwMatch ? Number(avgBwMatch[1]) : 0;
-  return pixels > 0 ? pixels * 1000000 + bandwidth : bandwidth;
+  const quality = pixels > 0 ? pixels * 1000000 + bandwidth : bandwidth;
+  return { tier: getVariantCodecTier(infLine), quality };
 }
 
 function sortMasterVariantsHighestFirst(lines: string[]): string[] {
@@ -68,14 +86,14 @@ function sortMasterVariantsHighestFirst(lines: string[]): string[] {
   }
 
   const headerLines: string[] = [];
-  const variants: { score: number; block: string[] }[] = [];
+  const variants: { tier: number; quality: number; block: string[] }[] = [];
   const trailingLines: string[] = [];
 
   let i = 0;
   while (i < lines.length) {
     const trimmed = lines[i].trimStart();
     if (trimmed.startsWith('#EXT-X-STREAM-INF:')) {
-      const score = scoreStreamVariant(trimmed);
+      const { tier, quality } = scoreStreamVariant(trimmed);
       const block = [lines[i]];
       i += 1;
       while (i < lines.length) {
@@ -84,7 +102,7 @@ function sortMasterVariantsHighestFirst(lines: string[]): string[] {
         i += 1;
         if (nextTrimmed && !nextTrimmed.startsWith('#')) break;
       }
-      variants.push({ score, block });
+      variants.push({ tier, quality, block });
     } else if (variants.length === 0) {
       headerLines.push(lines[i]);
       i += 1;
@@ -95,7 +113,7 @@ function sortMasterVariantsHighestFirst(lines: string[]): string[] {
   }
 
   if (variants.length <= 1) return lines;
-  variants.sort((a, b) => b.score - a.score);
+  variants.sort((a, b) => (b.tier !== a.tier ? b.tier - a.tier : b.quality - a.quality));
   return [...headerLines, ...variants.flatMap((v) => v.block), ...trailingLines];
 }
 
@@ -327,7 +345,9 @@ export async function handleStreamProxyRequest(
       }
       const playlistText = Buffer.concat(chunks).toString('utf8');
       const rewritten = rewriteM3u8Playlist(playlistText, safeUrl.href);
-      if (method === 'GET' && !rangeHeader) {
+      const hasPerRequestToken =
+        /\/hlsr\/|[?&](?:token|sig|signature|expires|auth|wmsAuthSign)=/i.test(rewritten);
+      if (method === 'GET' && !rangeHeader && !hasPerRequestToken) {
         setCachedPlaylist(rawUrl, rewritten);
       }
       res.statusCode = 200;
