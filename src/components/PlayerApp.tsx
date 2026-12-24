@@ -366,6 +366,9 @@ export function PlayerApp({
     [filteredChannels, liveList, activeChannel, selectChannel]
   );
 
+  const handlePrevChannel = useCallback(() => stepChannel(-1), [stepChannel]);
+  const handleNextChannel = useCallback(() => stepChannel(1), [stepChannel]);
+
   // Android TV Remote Control Handler & D-Pad Focus Management (Live Satellite Mode)
   useEffect(() => {
     const handleFocusIn = (e: FocusEvent) => {
@@ -655,7 +658,8 @@ export function PlayerApp({
               : 'grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start'
           }
         >
-          {/* Satellite Receiver Channel List Card (matches IMG_5985 style) */}
+          {/* Satellite Receiver Channel List Card (unmounted while fullscreen so TV GPU/RAM stays completely free) */}
+          {!isVideoFullscreen && (
           <div
             data-tv-zone="channels"
             dir="ltr"
@@ -834,6 +838,7 @@ export function PlayerApp({
               </div>
             </div>
           </div>
+          )}
 
           {/* Sticky Live Video Stage (wider 7-col stage on TV & Desktop) */}
           <div
@@ -850,8 +855,8 @@ export function PlayerApp({
               channel={activeChannel}
               isFavorite={false}
               onToggleFavorite={noopFavorite}
-              onPrevChannel={() => stepChannel(-1)}
-              onNextChannel={() => stepChannel(1)}
+              onPrevChannel={handlePrevChannel}
+              onNextChannel={handleNextChannel}
               onFullscreenChange={handleFullscreenChange}
               onSignalUpdate={handleSignalUpdate}
               onOpenChannelList={openFullscreenChannelList}
@@ -900,7 +905,7 @@ export function PlayerApp({
 
       {/* On-Screen TV Remote D-Pad Helper */}
       {showRemotePad && (
-        <div className="fixed bottom-6 left-4 sm:left-6 z-40 rounded-2xl bg-[#14151A]/95 backdrop-blur-md border border-[#D4AF37]/40 p-4 shadow-2xl w-56 space-y-3">
+        <div className="fixed bottom-6 left-4 sm:left-6 z-40 rounded-2xl bg-[#14151A]/95 border border-[#D4AF37]/40 p-4 shadow-2xl w-56 space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-[#F5D061]">ڕیمۆتی ئەندرۆید تیڤی</span>
             <button
@@ -967,7 +972,7 @@ export function PlayerApp({
       )}
 
       {showInstallModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl bg-[#14151A] border border-[#D4AF37]/35 p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold text-[#F5D061]">کردنەوەی خێرا و هاوبەشکردنی وێبسایت</h2>

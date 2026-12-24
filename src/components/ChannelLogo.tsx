@@ -44,6 +44,8 @@ export function ChannelLogo({ src, name, size = 'md', className = '' }: ChannelL
       <img
         src={trimmed}
         alt={name}
+        loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
         className="w-full h-full object-cover"

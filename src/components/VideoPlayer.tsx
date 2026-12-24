@@ -671,9 +671,9 @@ export function VideoPlayer({
     };
 
     sampleMeta();
-    const timer = window.setInterval(sampleMeta, 2500);
+    const timer = window.setInterval(sampleMeta, isAndroidTvWebView ? 3500 : 2500);
     return () => window.clearInterval(timer);
-  }, [channel?.id, onSignalUpdate]);
+  }, [channel?.id, onSignalUpdate, isAndroidTvWebView]);
 
   useEffect(() => {
     if (!channel) {
@@ -689,12 +689,11 @@ export function VideoPlayer({
     }
     if (!resolvedUrl) return;
 
-    // Choose the standby slot whenever a previous channel's frame is on screen so the TV
-    // keeps displaying the last frame (paused & muted) until the new channel decodes frame 1.
+    // Always use a single hardware <video> decoder slot on all devices to prevent Android TV
+    // dual-decoder exhaustion, GPU composition lag, and Low-Memory-Killer crashes.
     const prevVisibleSlot = activeSlotRef.current;
-    const keepPrevVisible =
-      hasRenderedFrameRef.current && renderedChannelIdRef.current !== channel.id;
-    const targetSlot: 0 | 1 = keepPrevVisible ? (prevVisibleSlot === 0 ? 1 : 0) : prevVisibleSlot;
+    const keepPrevVisible = false;
+    const targetSlot: 0 | 1 = 0;
     const video = videoRefs.current[targetSlot];
     if (!video) return;
 
@@ -1015,12 +1014,12 @@ export function VideoPlayer({
         {
           enableWorker: false,
           enableStashBuffer: true,
-          stashInitialSize: 256 * 1024,
+          stashInitialSize: isAndroidTvWebView ? 128 * 1024 : 256 * 1024,
           lazyLoad: false,
           liveBufferLatencyChasing: false,
           autoCleanupSourceBuffer: true,
-          autoCleanupMaxBackwardDuration: 24,
-          autoCleanupMinBackwardDuration: 12,
+          autoCleanupMaxBackwardDuration: isAndroidTvWebView ? 8 : 20,
+          autoCleanupMinBackwardDuration: isAndroidTvWebView ? 4 : 10,
         }
       );
       slotMpegtsRefs.current[targetSlot] = player;
@@ -1219,10 +1218,10 @@ export function VideoPlayer({
         abrBandWidthUpFactor: 0.99,
         abrEwmaFastLive: 3.0,
         abrEwmaSlowLive: 8.0,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
-        maxBufferSize: 120 * 1000 * 1000,
-        backBufferLength: 15,
+        maxBufferLength: isAndroidTvWebView ? 15 : 24,
+        maxMaxBufferLength: isAndroidTvWebView ? 25 : 48,
+        maxBufferSize: isAndroidTvWebView ? 30 * 1000 * 1000 : 80 * 1000 * 1000,
+        backBufferLength: isAndroidTvWebView ? 4 : 12,
         maxBufferHole: 0.5,
         manifestLoadingTimeOut: 6500,
         manifestLoadingMaxRetry: 1,
@@ -1988,36 +1987,24 @@ export function VideoPlayer({
           : 'relative w-full aspect-video rounded-2xl border border-[#D4AF37]/25 shadow-2xl'
       }`}
     >
-      {([0, 1] as const).map((slot) => (
-        <video
-          key={slot}
-          ref={(el) => {
-            videoRefs.current[slot] = el;
-          }}
-          playsInline
-          preload="auto"
-          onClick={() => {
-            if (activeSlotRef.current !== slot) return;
-            if (activeFullscreen && !showOsd && isPlaying) {
-              revealOsd(3200);
-              return;
-            }
+      <video
+        ref={(el) => {
+          videoRefs.current[0] = el;
+        }}
+        playsInline
+        preload="auto"
+        onClick={() => {
+          if (activeFullscreen && !showOsd && isPlaying) {
             revealOsd(3200);
-            togglePlay();
-          }}
-          onPlay={() => {
-            if (activeSlotRef.current === slot) setIsPlaying(true);
-          }}
-          onPause={() => {
-            if (activeSlotRef.current === slot) setIsPlaying(false);
-          }}
-          className={`absolute inset-0 w-full h-full object-contain bg-black ${
-            activeSlot === slot
-              ? 'opacity-100 z-[2] cursor-pointer'
-              : 'opacity-0 z-[1] pointer-events-none'
-          }`}
-        />
-      ))}
+            return;
+          }
+          revealOsd(3200);
+          togglePlay();
+        }}
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+        className="w-full h-full object-contain bg-black cursor-pointer"
+      />
 
       {/* Loading Indicator: compact floating badge during channel zapping (never blacks out the previous picture) */}
       {isLoading && !errorMsg && hasVisibleFrame && (
@@ -2084,7 +2071,7 @@ export function VideoPlayer({
 
       {/* Error State */}
       {errorMsg && (
-        <div className="absolute inset-0 z-20 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center gap-4">
+        <div className="absolute inset-0 z-20 bg-black/90 flex flex-col items-center justify-center p-6 text-center gap-4">
           <p dir="rtl" className="text-sm sm:text-base text-[#FCA5A5] max-w-md leading-relaxed">
             {errorMsg}
           </p>

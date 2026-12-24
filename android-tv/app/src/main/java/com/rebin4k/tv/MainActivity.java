@@ -12,6 +12,8 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.content.ComponentCallbacks2;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -41,7 +43,19 @@ public class MainActivity extends Activity {
 
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(Color.parseColor("#09090B"));
+        setContentView(rootLayout);
 
+        createAndAttachWebView();
+
+        if (savedInstanceState == null) {
+            webView.loadUrl(APP_URL);
+        } else {
+            webView.restoreState(savedInstanceState);
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void createAndAttachWebView() {
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#09090B"));
         webView.setFocusable(true);
@@ -136,6 +150,26 @@ public class MainActivity extends Activity {
                     showOfflinePage(view);
                 }
             }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // Recover cleanly from Chromium OOM / GPU renderer crashes instead of killing the app
+                if (view != null) {
+                    rootLayout.removeView(view);
+                    try {
+                        view.destroy();
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (customVideoView != null) {
+                    rootLayout.removeView(customVideoView);
+                    customVideoView = null;
+                    customViewCallback = null;
+                }
+                createAndAttachWebView();
+                webView.loadUrl(APP_URL);
+                return true;
+            }
         });
 
         rootLayout.addView(
@@ -145,13 +179,6 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.MATCH_PARENT
                 )
         );
-        setContentView(rootLayout);
-
-        if (savedInstanceState == null) {
-            webView.loadUrl(APP_URL);
-        } else {
-            webView.restoreState(savedInstanceState);
-        }
     }
 
     private void showOfflinePage(WebView view) {
@@ -274,6 +301,22 @@ public class MainActivity extends Activity {
             webView.onResume();
         }
         hideSystemUi();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (webView != null && level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            webView.clearCache(false);
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        if (webView != null) {
+            webView.clearCache(false);
+        }
     }
 
     @Override
