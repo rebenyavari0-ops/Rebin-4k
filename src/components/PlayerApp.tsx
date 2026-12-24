@@ -10,7 +10,6 @@ import {
 } from 'lucide-react';
 import { BRAND_ASSETS, type Category, type Channel } from '../types.ts';
 import { ChannelCard } from './ChannelCard.tsx';
-import { KurdistanBanner } from './KurdistanBanner.tsx';
 import { VideoPlayer } from './VideoPlayer.tsx';
 import { SatelliteCategoryModal, type SatelliteCategoryItem } from './SatelliteCategoryModal.tsx';
 import { SatelliteChannelDrawer } from './SatelliteChannelDrawer.tsx';
@@ -829,67 +828,59 @@ export function PlayerApp({
               isAndroidTv ? 'min-h-0 overflow-y-auto no-scrollbar pb-6' : 'pb-10'
             }`}
           >
-            {/* Hero Spotlight Split Row (exact visual composition of IMG_6003) */}
+            {/* Featured / Focused Channel Spotlight */}
             {!isSearching && (
-              <section className="grid grid-cols-1 md:grid-cols-12 gap-4 lg:gap-6 items-stretch">
-                {/* Right Column (RTL Start): Featured / Focused Channel Spotlight */}
-                <div className="md:col-span-6 lg:col-span-7 flex">
-                  {heroChannel ? (
-                    <button
-                      type="button"
-                      onClick={() => selectChannel(heroChannel, false)}
-                      className="w-full flex items-center gap-4 sm:gap-6 text-right rounded-2xl p-2 sm:p-3 hover:bg-white/[0.06] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-white/80 group"
-                    >
-                      {/* Big Crisp Featured Logo Card */}
-                      <div className="w-[144px] sm:w-[208px] lg:w-[248px] aspect-[16/10] shrink-0 rounded-2xl bg-[#7D90C9]/90 border border-white/30 shadow-xl flex items-center justify-center p-3 sm:p-4 overflow-hidden group-hover:bg-[#8B9ED6] transition-colors">
-                        {heroChannel.logo_url?.trim() && !heroImgFailed ? (
-                          <img
-                            src={heroChannel.logo_url.trim()}
-                            alt={heroChannel.name}
-                            decoding="async"
-                            referrerPolicy="no-referrer"
-                            onError={() => setHeroImgFailed(true)}
-                            className="w-full h-full object-contain drop-shadow-md"
-                          />
-                        ) : (
-                          <Tv className="w-12 h-12 text-white/90" />
-                        )}
-                      </div>
-
-                      {/* Quiet Live Kicker + Big Kurdish Channel Title */}
-                      <div className="min-w-0 flex-1 space-y-1.5 sm:space-y-2">
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm text-white/90 font-medium">
-                          <span
-                            className="w-2 h-2 rounded-full bg-[#F97316] shrink-0"
-                            aria-hidden="true"
-                          />
-                          <span className="font-bold text-white">ڕاستەوخۆ</span>
-                          <span aria-hidden="true" className="text-white/55">
-                            ·
-                          </span>
-                          <span className="truncate text-white/85">{heroCategoryName}</span>
-                        </div>
-                        <h1 className="text-2xl sm:text-3xl lg:text-[40px] font-extrabold text-white leading-tight truncate text-balance">
-                          {heroChannel.name}
-                        </h1>
-                        <p className="text-xs sm:text-sm text-[#A5E8FF] font-semibold">
-                          بۆ پەخشکردنی پڕشاشە لێرە دابگرە
-                        </p>
-                      </div>
-                    </button>
-                  ) : (
-                    <div className="w-full min-h-[140px] rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center p-6 text-sm text-white/85">
-                      {catalogLoading
-                        ? 'خەریکی بارکردنی کەناڵەکانە...'
-                        : 'هیچ کەناڵێک نییە'}
+              <section className="w-full">
+                {heroChannel ? (
+                  <button
+                    type="button"
+                    onClick={() => selectChannel(heroChannel, false)}
+                    className="w-full flex items-center gap-4 sm:gap-7 text-right rounded-2xl p-2.5 sm:p-4 bg-white/[0.06] border border-white/15 hover:bg-white/[0.1] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-white/80 group"
+                  >
+                    {/* Big Crisp Featured Logo Card */}
+                    <div className="w-[144px] sm:w-[208px] lg:w-[252px] aspect-[16/10] shrink-0 rounded-2xl bg-[#7D90C9]/90 border border-white/30 shadow-xl flex items-center justify-center p-3 sm:p-4 overflow-hidden group-hover:bg-[#8B9ED6] transition-colors">
+                      {heroChannel.logo_url?.trim() && !heroImgFailed ? (
+                        <img
+                          src={heroChannel.logo_url.trim()}
+                          alt={heroChannel.name}
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          onError={() => setHeroImgFailed(true)}
+                          className="w-full h-full object-contain drop-shadow-md"
+                        />
+                      ) : (
+                        <Tv className="w-12 h-12 text-white/90" />
+                      )}
                     </div>
-                  )}
-                </div>
 
-                {/* Left Column (RTL End): Kurdistan Flag Banner */}
-                <div className="md:col-span-6 lg:col-span-5">
-                  <KurdistanBanner />
-                </div>
+                    {/* Quiet Live Kicker + Big Kurdish Channel Title */}
+                    <div className="min-w-0 flex-1 space-y-1.5 sm:space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm text-white/90 font-medium">
+                        <span
+                          className="w-2 h-2 rounded-full bg-[#F97316] shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="font-bold text-white">ڕاستەوخۆ</span>
+                        <span aria-hidden="true" className="text-white/55">
+                          ·
+                        </span>
+                        <span className="truncate text-white/85">{heroCategoryName}</span>
+                      </div>
+                      <h1 className="text-2xl sm:text-4xl lg:text-[42px] font-extrabold text-white leading-tight truncate text-balance">
+                        {heroChannel.name}
+                      </h1>
+                      <p className="text-xs sm:text-sm text-[#A5E8FF] font-semibold">
+                        بۆ پەخشکردنی پڕشاشە لێرە دابگرە
+                      </p>
+                    </div>
+                  </button>
+                ) : (
+                  <div className="w-full min-h-[140px] rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center p-6 text-sm text-white/85">
+                    {catalogLoading
+                      ? 'خەریکی بارکردنی کەناڵەکانە...'
+                      : 'هیچ کەناڵێک نییە'}
+                  </div>
+                )}
               </section>
             )}
 
