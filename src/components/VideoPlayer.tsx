@@ -40,6 +40,7 @@ interface VideoPlayerProps {
   onOpenChannelList?: () => void;
   isChannelListOpen?: boolean;
   fullscreenSignal?: number;
+  startFullscreen?: boolean;
   compact?: boolean;
 }
 
@@ -222,6 +223,7 @@ export function VideoPlayer({
   onOpenChannelList,
   isChannelListOpen = false,
   fullscreenSignal = 0,
+  startFullscreen = false,
   compact = false,
 }: VideoPlayerProps) {
   const videoRefs = useRef<[HTMLVideoElement | null, HTMLVideoElement | null]>([null, null]);
@@ -248,8 +250,8 @@ export function VideoPlayer({
   const [isMuted, setIsMuted] = useState(false);
   const [autoMuted, setAutoMuted] = useState(false);
   const [volume, setVolume] = useState(0.85);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  const [cssFullscreen, setCssFullscreen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(startFullscreen);
+  const [cssFullscreen, setCssFullscreen] = useState(startFullscreen);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 

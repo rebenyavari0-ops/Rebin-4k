@@ -112,8 +112,9 @@ export function SatelliteCategoryModal({
 
   return (
     <div
+      dir="ltr"
       data-no-autoscroll="true"
-      className="fixed inset-0 z-[135] bg-black/65 flex items-center justify-center p-3 sm:p-6"
+      className="fixed inset-0 z-[135] bg-black/45 flex items-center justify-start p-2.5 sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -122,18 +123,22 @@ export function SatelliteCategoryModal({
       <div
         dir="ltr"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg max-h-[85dvh] flex flex-col rounded-2xl border border-white/25 bg-[#081C44] overflow-hidden"
+        style={{
+          background:
+            'linear-gradient(165deg, #1B2F6B 0%, #0E1F4F 55%, #09163B 100%)',
+        }}
+        className="w-[320px] sm:w-[368px] max-w-[84vw] h-[92dvh] max-h-[680px] flex flex-col rounded-[24px] border border-white/25 bg-[#0E1F4F] overflow-hidden shadow-2xl"
       >
         {/* Crisp Header */}
-        <div className="px-4 sm:px-5 py-3 bg-[#0C2A61] border-b border-white/15 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5">
+        <div className="px-4 py-3 bg-[#172A61] border-b border-white/15 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444] shrink-0" aria-hidden="true" />
-            <h2 className="text-base sm:text-lg font-extrabold text-white tracking-wide">
+            <h2 className="text-base sm:text-lg font-extrabold text-white tracking-wide truncate">
               بەشەکان
             </h2>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 shrink-0">
             <span className="text-xs font-mono-nums font-bold text-white/80">
               {items.length}
             </span>
@@ -152,10 +157,10 @@ export function SatelliteCategoryModal({
           </div>
         </div>
 
-        {/* Instant Scroll Category Rows */}
+        {/* Instant Scroll Category Rows (Zero GPU Blur / Zero Animation Lag) */}
         <div
           ref={listRef}
-          className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 no-scrollbar"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-2.5 no-scrollbar"
           style={{ scrollBehavior: 'auto' }}
         >
           {items.map((item, idx) => {
