@@ -224,16 +224,26 @@ export function VideoPlayer({
   fullscreenSignal = 0,
   compact = false,
 }: VideoPlayerProps) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const videoRefs = useRef<[HTMLVideoElement | null, HTMLVideoElement | null]>([null, null]);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const hlsRef = useRef<Hls | null>(null);
-  const mpegtsRef = useRef<mpegts.Player | null>(null);
+  const slotHlsRefs = useRef<[Hls | null, Hls | null]>([null, null]);
+  const slotMpegtsRefs = useRef<[mpegts.Player | null, mpegts.Player | null]>([null, null]);
+  const activeSlotRef = useRef<0 | 1>(0);
+  const renderedChannelIdRef = useRef<string>('');
+  const latestChannelIdRef = useRef<string>('');
+  const hasRenderedFrameRef = useRef(false);
+  const pendingReleaseTimerRef = useRef<number>(0);
+  const pendingReleaseSlotRef = useRef<0 | 1 | null>(null);
+  const unmountingRef = useRef(false);
   const volumeRef = useRef(0.85);
   const userMutedRef = useRef(false);
   const userPausedRef = useRef(false);
   const autoMutedRef = useRef(false);
   const enteredFullscreenAtRef = useRef(0);
 
+  const [activeSlot, setActiveSlot] = useState<0 | 1>(0);
+  const [hasVisibleFrame, setHasVisibleFrame] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [autoMuted, setAutoMuted] = useState(false);
@@ -242,6 +252,106 @@ export function VideoPlayer({
   const [cssFullscreen, setCssFullscreen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const getActiveVideo = () => videoRefs.current[activeSlotRef.current];
+  const getActiveHls = () => slotHlsRefs.current[activeSlotRef.current];
+
+  const clearPendingRelease = () => {
+    if (pendingReleaseTimerRef.current) {
+      window.clearTimeout(pendingReleaseTimerRef.current);
+      pendingReleaseTimerRef.current = 0;
+    }
+    pendingReleaseSlotRef.current = null;
+  };
+
+  const pauseAndSilenceSlot = (slot: 0 | 1) => {
+    const v = videoRefs.current[slot];
+    if (v) {
+      v.muted = true;
+      v.pause();
+    }
+    try {
+      slotHlsRefs.current[slot]?.stopLoad();
+    } catch {
+      // ignore stopLoad errors
+    }
+    try {
+      slotMpegtsRefs.current[slot]?.pause();
+    } catch {
+      // ignore pause errors
+    }
+  };
+
+  const releaseSlot = (slot: 0 | 1) => {
+    if (pendingReleaseSlotRef.current === slot) {
+      clearPendingRelease();
+    }
+    const hls = slotHlsRefs.current[slot];
+    if (hls) {
+      try {
+        hls.destroy();
+      } catch {
+        // ignore destroy errors
+      }
+      slotHlsRefs.current[slot] = null;
+    }
+    const player = slotMpegtsRefs.current[slot];
+    if (player) {
+      try {
+        player.pause();
+        player.unload();
+        player.detachMediaElement();
+        player.destroy();
+      } catch {
+        // ignore destroy errors
+      }
+      slotMpegtsRefs.current[slot] = null;
+    }
+    const v = videoRefs.current[slot];
+    if (v) {
+      try {
+        v.pause();
+        v.removeAttribute('src');
+        v.load();
+      } catch {
+        // ignore reset errors
+      }
+    }
+  };
+
+  const releaseInactiveSlot = (keepSlot: 0 | 1) => {
+    const otherSlot: 0 | 1 = keepSlot === 0 ? 1 : 0;
+    releaseSlot(otherSlot);
+    if (activeSlotRef.current === otherSlot) {
+      activeSlotRef.current = keepSlot;
+      setActiveSlot(keepSlot);
+      hasRenderedFrameRef.current = false;
+      renderedChannelIdRef.current = '';
+      setHasVisibleFrame(false);
+    }
+  };
+
+  const scheduleReleaseSlot = (slot: 0 | 1) => {
+    clearPendingRelease();
+    pendingReleaseSlotRef.current = slot;
+    pendingReleaseTimerRef.current = window.setTimeout(() => {
+      pendingReleaseTimerRef.current = 0;
+      pendingReleaseSlotRef.current = null;
+      if (activeSlotRef.current !== slot) {
+        releaseSlot(slot);
+      }
+    }, 80);
+  };
+
+  useEffect(() => {
+    unmountingRef.current = false;
+    return () => {
+      unmountingRef.current = true;
+      clearPendingRelease();
+      releaseSlot(0);
+      releaseSlot(1);
+    };
+  }, []);
   const isAndroidTvWebView =
     typeof navigator !== 'undefined' && navigator.userAgent.includes('Rebin4K-AndroidTV');
   const isIosDevice =
@@ -299,6 +409,7 @@ export function VideoPlayer({
   };
 
   const activeChannelId = channel?.id || '';
+  latestChannelIdRef.current = activeChannelId;
   const originalStreamUrl = channel?.stream_url?.trim() || '';
   const modeCacheKey = activeChannelId && originalStreamUrl ? `${activeChannelId}|${originalStreamUrl}` : '';
   const cachedEntry = modeCacheKey ? channelModeCacheRef.current?.get(modeCacheKey) : undefined;
@@ -411,7 +522,7 @@ export function VideoPlayer({
 
   useEffect(() => {
     setErrorMsg(null);
-    setIsPlaying(false);
+    setAutoplayBlocked(false);
     setStreamMeta(EMPTY_STREAM_META);
     lastReportedSignalRef.current = { s: -1, q: -1 };
     userPausedRef.current = false;
@@ -433,8 +544,8 @@ export function VideoPlayer({
     if (!channel) return;
 
     const sampleMeta = () => {
-      const video = videoRef.current;
-      const hls = hlsRef.current;
+      const video = getActiveVideo();
+      const hls = getActiveHls();
       if (!video) return;
 
       const width = video.videoWidth || 0;
@@ -565,23 +676,53 @@ export function VideoPlayer({
   }, [channel?.id, onSignalUpdate]);
 
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !channel || !resolvedUrl) return;
-
-    if (hlsRef.current) {
-      hlsRef.current.destroy();
-      hlsRef.current = null;
+    if (!channel) {
+      clearPendingRelease();
+      releaseSlot(0);
+      releaseSlot(1);
+      hasRenderedFrameRef.current = false;
+      renderedChannelIdRef.current = '';
+      setHasVisibleFrame(false);
+      setIsLoading(false);
+      setIsPlaying(false);
+      return;
     }
-    if (mpegtsRef.current) {
-      try {
-        mpegtsRef.current.destroy();
-      } catch {
-        // ignore destroy errors
+    if (!resolvedUrl) return;
+
+    // Choose the standby slot whenever a previous channel's frame is on screen so the TV
+    // keeps displaying the last frame (paused & muted) until the new channel decodes frame 1.
+    const prevVisibleSlot = activeSlotRef.current;
+    const keepPrevVisible =
+      hasRenderedFrameRef.current && renderedChannelIdRef.current !== channel.id;
+    const targetSlot: 0 | 1 = keepPrevVisible ? (prevVisibleSlot === 0 ? 1 : 0) : prevVisibleSlot;
+    const video = videoRefs.current[targetSlot];
+    if (!video) return;
+
+    let effectActive = true;
+    let swappedToTarget = false;
+
+    if (keepPrevVisible) {
+      // Silence & pause the old channel immediately and stop its network downloads
+      // while leaving its decoded last frame visible on screen.
+      if (pendingReleaseSlotRef.current === targetSlot) {
+        clearPendingRelease();
       }
-      mpegtsRef.current = null;
+      pauseAndSilenceSlot(prevVisibleSlot);
+      releaseSlot(targetSlot);
+    } else {
+      clearPendingRelease();
+      releaseSlot(targetSlot);
+      const otherSlot: 0 | 1 = targetSlot === 0 ? 1 : 0;
+      if (slotHlsRefs.current[otherSlot] || slotMpegtsRefs.current[otherSlot]) {
+        releaseSlot(otherSlot);
+      }
     }
 
     if (isImageLink) {
+      releaseInactiveSlot(targetSlot);
+      hasRenderedFrameRef.current = false;
+      renderedChannelIdRef.current = '';
+      setHasVisibleFrame(false);
       setIsLoading(false);
       setIsPlaying(false);
       setErrorMsg('ئەم لینکەی دانراوە وێنەیە (لۆگۆ) نەک لینکی پەخشی ڤیدیۆ. تکایە لینکی .m3u8 یان .ts لە پانێڵی ئەدمین دابنێ.');
@@ -590,18 +731,65 @@ export function VideoPlayer({
 
     setIsLoading(true);
     setErrorMsg(null);
+    setAutoplayBlocked(false);
+
+    const commitSlotSwap = () => {
+      if (!effectActive) return;
+      if (swappedToTarget && activeSlotRef.current === targetSlot) {
+        setIsLoading(false);
+        return;
+      }
+      swappedToTarget = true;
+      const oldSlot: 0 | 1 = targetSlot === 0 ? 1 : 0;
+      video.volume = volumeRef.current;
+      video.muted = userMutedRef.current || autoMutedRef.current;
+      const didChangeSlot = activeSlotRef.current !== targetSlot;
+      activeSlotRef.current = targetSlot;
+      renderedChannelIdRef.current = channel.id;
+      hasRenderedFrameRef.current = true;
+      setActiveSlot(targetSlot);
+      setHasVisibleFrame(true);
+      setIsLoading(false);
+      setAutoplayBlocked(false);
+      if (!video.paused) {
+        setIsPlaying(true);
+      }
+      if (didChangeSlot) {
+        // Release the old channel's hardware decoder right after the browser paints the new slot
+        scheduleReleaseSlot(oldSlot);
+      }
+    };
+
+    const failWithError = (msg: string) => {
+      if (!effectActive) return;
+      releaseInactiveSlot(targetSlot);
+      setIsLoading(false);
+      setIsPlaying(false);
+      setErrorMsg(msg);
+    };
 
     const attemptPlay = () => {
+      if (!effectActive) return;
       video.volume = volumeRef.current;
       video.muted = userMutedRef.current;
       void video
         .play()
         .then(() => {
-          setIsPlaying(true);
+          if (!effectActive) return;
           setAutoMuted(false);
           setIsMuted(userMutedRef.current);
+          setAutoplayBlocked(false);
+          if (video.videoWidth > 0 && video.videoHeight > 0) {
+            commitSlotSwap();
+          } else if (!keepPrevVisible) {
+            setIsPlaying(true);
+          }
         })
-        .catch(() => {
+        .catch((err: unknown) => {
+          if (!effectActive) return;
+          const errName = (err as { name?: string } | null)?.name;
+          // Ignore harmless AbortError / NotSupportedError emitted before media is ready
+          if (errName && errName !== 'NotAllowedError') return;
           // Temporary muted autoplay only if browser strictly blocks sound;
           // never mark userMutedRef so subsequent taps/channels restore sound automatically.
           if (!userMutedRef.current) {
@@ -609,12 +797,35 @@ export function VideoPlayer({
             setAutoMuted(true);
             void video
               .play()
-              .then(() => setIsPlaying(true))
-              .catch(() => {
-                setIsPlaying(false);
+              .then(() => {
+                if (!effectActive) return;
+                setAutoplayBlocked(false);
+                if (video.videoWidth > 0 && video.videoHeight > 0) {
+                  commitSlotSwap();
+                } else if (!keepPrevVisible) {
+                  setIsPlaying(true);
+                }
+              })
+              .catch((err2: unknown) => {
+                if (!effectActive) return;
+                const err2Name = (err2 as { name?: string } | null)?.name;
+                if (err2Name && err2Name !== 'NotAllowedError') return;
+                if (video.videoWidth > 0 && video.videoHeight > 0) {
+                  commitSlotSwap();
+                } else if (!keepPrevVisible) {
+                  setIsPlaying(false);
+                }
+                setIsLoading(false);
+                setAutoplayBlocked(true);
               });
           } else {
-            setIsPlaying(false);
+            if (video.videoWidth > 0 && video.videoHeight > 0) {
+              commitSlotSwap();
+            } else if (!keepPrevVisible) {
+              setIsPlaying(false);
+            }
+            setIsLoading(false);
+            setAutoplayBlocked(true);
           }
         });
     };
@@ -812,10 +1023,10 @@ export function VideoPlayer({
           autoCleanupMinBackwardDuration: 12,
         }
       );
-      mpegtsRef.current = player;
+      slotMpegtsRefs.current[targetSlot] = player;
 
       const advanceMpegTsFallback = () => {
-        if (fallbackTriggered) return;
+        if (!effectActive || fallbackTriggered) return;
         fallbackTriggered = true;
         window.clearTimeout(watchdogTimer);
         if (isAndroidTvWebView && !triedMpegTsDirect && !useProxy) {
@@ -871,41 +1082,53 @@ export function VideoPlayer({
           return;
         }
         if (tryNativeFallback()) return;
-        setIsLoading(false);
-        setErrorMsg(buildErrorMessage());
+        failWithError(buildErrorMessage());
       };
 
       const watchdogTimer = window.setTimeout(() => {
+        if (!effectActive) return;
         if (!settled && video.readyState < 2) {
           advanceMpegTsFallback();
         }
       }, 7000);
 
       const handleReady = () => {
+        if (!effectActive) return;
         settled = true;
         window.clearTimeout(watchdogTimer);
-        setIsLoading(false);
-        if (video.videoWidth > 0) {
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
           recordWorkingMode(isMpegTsProxied ? 'mpegts-proxy' : 'mpegts-direct');
+          commitSlotSwap();
         }
         attemptPlay();
       };
       const handlePlaying = () => {
+        if (!effectActive) return;
         settled = true;
         window.clearTimeout(watchdogTimer);
-        setIsLoading(false);
-        setIsPlaying(true);
-        if (video.videoWidth > 0) {
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
           recordWorkingMode(isMpegTsProxied ? 'mpegts-proxy' : 'mpegts-direct');
+          commitSlotSwap();
+        }
+      };
+      const handleResize = () => {
+        if (!effectActive) return;
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+          settled = true;
+          window.clearTimeout(watchdogTimer);
+          recordWorkingMode(isMpegTsProxied ? 'mpegts-proxy' : 'mpegts-direct');
+          commitSlotSwap();
         }
       };
 
       // Detect audio-only / black screen (e.g. HEVC/H.265 video track inside MSE on Android TV)
       let audioOnlyTicks = 0;
       const videoCheckTimer = window.setInterval(() => {
+        if (!effectActive) return;
         if (!video.paused && video.currentTime > 0.2) {
           if (video.videoWidth > 0 && video.videoHeight > 0) {
             recordWorkingMode(isMpegTsProxied ? 'mpegts-proxy' : 'mpegts-direct');
+            commitSlotSwap();
             window.clearInterval(videoCheckTimer);
           } else {
             audioOnlyTicks += 1;
@@ -918,6 +1141,11 @@ export function VideoPlayer({
       }, 750);
 
       player.on(mpegts.Events.ERROR, (errorType) => {
+        if (!effectActive) return;
+        if (errorType === mpegts.ErrorTypes.MEDIA_ERROR) {
+          // Ensure low-end TVs with a single hardware decoder release the old slot before retrying
+          releaseInactiveSlot(targetSlot);
+        }
         if (
           errorType === mpegts.ErrorTypes.NETWORK_ERROR ||
           errorType === mpegts.ErrorTypes.MEDIA_ERROR ||
@@ -927,34 +1155,44 @@ export function VideoPlayer({
         }
       });
       player.on(mpegts.Events.MEDIA_INFO, () => {
+        if (!effectActive) return;
         handleReady();
       });
 
+      video.addEventListener('loadeddata', handleReady);
       video.addEventListener('canplay', handleReady);
       video.addEventListener('playing', handlePlaying);
+      video.addEventListener('resize', handleResize);
 
       try {
         player.attachMediaElement(video);
         player.load();
         attemptPlay();
       } catch {
+        releaseInactiveSlot(targetSlot);
         advanceMpegTsFallback();
       }
 
       return () => {
+        effectActive = false;
         window.clearTimeout(watchdogTimer);
         window.clearInterval(videoCheckTimer);
+        video.removeEventListener('loadeddata', handleReady);
         video.removeEventListener('canplay', handleReady);
         video.removeEventListener('playing', handlePlaying);
-        try {
-          player.pause();
-          player.unload();
-          player.detachMediaElement();
-          player.destroy();
-        } catch {
-          // ignore cleanup errors
+        video.removeEventListener('resize', handleResize);
+        const keepFrameAlive =
+          !unmountingRef.current &&
+          latestChannelIdRef.current !== channel.id &&
+          activeSlotRef.current === targetSlot &&
+          renderedChannelIdRef.current === channel.id;
+        if (keepFrameAlive) {
+          pauseAndSilenceSlot(targetSlot);
+          return;
         }
-        mpegtsRef.current = null;
+        if (slotMpegtsRefs.current[targetSlot] === player) {
+          releaseSlot(targetSlot);
+        }
       };
     }
 
@@ -996,14 +1234,28 @@ export function VideoPlayer({
         fragLoadingMaxRetry: 3,
         fragLoadingRetryDelay: 250,
       });
-      hlsRef.current = hls;
+      slotHlsRefs.current[targetSlot] = hls;
       hls.loadSource(resolvedUrl);
       hls.attachMedia(video);
+
+      const handleHlsFrameReady = () => {
+        if (!effectActive) return;
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+          recordWorkingMode();
+          commitSlotSwap();
+        }
+      };
+
+      video.addEventListener('loadeddata', handleHlsFrameReady);
+      video.addEventListener('canplay', handleHlsFrameReady);
+      video.addEventListener('playing', handleHlsFrameReady);
+      video.addEventListener('resize', handleHlsFrameReady);
 
       let lockedLevelIdx = -1;
       const triedFailedLevels = new Set<number>();
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+        if (!effectActive) return;
         hls.autoLevelCapping = -1;
         if (data.levels && data.levels.length > 0) {
           const levelsWithCodec = data.levels.map((lvl) => ({
@@ -1046,11 +1298,11 @@ export function VideoPlayer({
           }
         }
         hls.startLoad(-1);
-        setIsLoading(false);
         attemptPlay();
       });
 
       hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+        if (!effectActive) return;
         if (lockedLevelIdx >= 0 && data.level !== lockedLevelIdx && !triedFailedLevels.has(lockedLevelIdx)) {
           hls.currentLevel = lockedLevelIdx;
         }
@@ -1059,23 +1311,25 @@ export function VideoPlayer({
       // Detect audio-only / black screen while hls.js is playing (e.g. HEVC video dropped by MSE)
       let hlsAudioOnlyTicks = 0;
       const hlsVideoCheckTimer = window.setInterval(() => {
+        if (!effectActive) return;
         if (!video.paused && video.currentTime > 0.2) {
           if (video.videoWidth > 0 && video.videoHeight > 0) {
             recordWorkingMode();
+            commitSlotSwap();
             window.clearInterval(hlsVideoCheckTimer);
           } else {
             hlsAudioOnlyTicks += 1;
             if (hlsAudioOnlyTicks >= 3) {
               window.clearInterval(hlsVideoCheckTimer);
               if (tryNativeFallback()) return;
-              setErrorMsg('ئەم کەناڵە بە فۆرماتی HEVC/H.265 پەخش دەکرێت؛ تەنها دەنگی دێت و وێنەکەی لەم تیڤییەدا پشتگیری ناکرێت.');
+              failWithError('ئەم کەناڵە بە فۆرماتی HEVC/H.265 پەخش دەکرێت؛ تەنها دەنگی دێت و وێنەکەی لەم تیڤییەدا پشتگیری ناکرێت.');
             }
           }
         }
       }, 750);
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal) return;
+        if (!effectActive || !data.fatal) return;
 
         const statusCode = data.response?.code;
 
@@ -1083,8 +1337,7 @@ export function VideoPlayer({
         // jump straight to native hardware <video> decoder instead of looping MSE recovery.
         if (data.details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {
           if (tryNativeFallback(true)) return;
-          setIsLoading(false);
-          setErrorMsg('فۆرمات یان کۆدێکی دەنگ/وێنەی ئەم کەناڵە لەم تیڤییەدا پشتگیری ناکرێت.');
+          failWithError('فۆرمات یان کۆدێکی دەنگ/وێنەی ئەم کەناڵە لەم تیڤییەدا پشتگیری ناکرێت.');
           return;
         }
 
@@ -1142,8 +1395,7 @@ export function VideoPlayer({
               fallBackToRawOriginal();
               return;
             }
-            setIsLoading(false);
-            setErrorMsg(buildErrorMessage(415));
+            failWithError(buildErrorMessage(415));
             return;
           }
           if (!effectiveProxy && !triedProxy) {
@@ -1181,12 +1433,13 @@ export function VideoPlayer({
           // On Android TV WebView, if the cloud proxy failed (e.g. datacenter IP blocked / 403 / 429 / 502),
           // fall back to direct native <video> straight from the TV's own Wi-Fi/ISP IP.
           if (tryNativeFallback()) return;
-          setIsLoading(false);
-          setErrorMsg(buildErrorMessage(statusCode));
+          failWithError(buildErrorMessage(statusCode));
           return;
         }
 
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          // Ensure low-end TVs with a single hardware decoder release the old slot before retrying
+          releaseInactiveSlot(targetSlot);
           if (mediaRecoveryAttempts === 0) {
             mediaRecoveryAttempts = 1;
             hls.recoverMediaError();
@@ -1200,8 +1453,7 @@ export function VideoPlayer({
           }
           // Always allow native hardware <video> fallback even for .m3u8 URLs
           if (tryNativeFallback()) return;
-          setIsLoading(false);
-          setErrorMsg('فۆرمات یان کۆدێکی دەنگ/وێنەی ئەم کەناڵە لەم وێبگەڕەدا پشتگیری ناکرێت.');
+          failWithError('فۆرمات یان کۆدێکی دەنگ/وێنەی ئەم کەناڵە لەم وێبگەڕەدا پشتگیری ناکرێت.');
           return;
         }
 
@@ -1229,14 +1481,28 @@ export function VideoPlayer({
         if (tryMpegTsFallback()) return;
         if (tryNativeFallback()) return;
 
-        setIsLoading(false);
-        setErrorMsg(buildErrorMessage(statusCode));
+        failWithError(buildErrorMessage(statusCode));
       });
 
       return () => {
+        effectActive = false;
         window.clearInterval(hlsVideoCheckTimer);
-        hls.destroy();
-        hlsRef.current = null;
+        video.removeEventListener('loadeddata', handleHlsFrameReady);
+        video.removeEventListener('canplay', handleHlsFrameReady);
+        video.removeEventListener('playing', handleHlsFrameReady);
+        video.removeEventListener('resize', handleHlsFrameReady);
+        const keepFrameAlive =
+          !unmountingRef.current &&
+          latestChannelIdRef.current !== channel.id &&
+          activeSlotRef.current === targetSlot &&
+          renderedChannelIdRef.current === channel.id;
+        if (keepFrameAlive) {
+          pauseAndSilenceSlot(targetSlot);
+          return;
+        }
+        if (slotHlsRefs.current[targetSlot] === hls) {
+          releaseSlot(targetSlot);
+        }
       };
     }
 
@@ -1255,7 +1521,7 @@ export function VideoPlayer({
     };
 
     const advanceNativeFallback = () => {
-      if (fallbackTriggered) return;
+      if (!effectActive || fallbackTriggered) return;
       fallbackTriggered = true;
       clearWatchdog();
 
@@ -1326,8 +1592,7 @@ export function VideoPlayer({
         }));
         return;
       }
-      setIsLoading(false);
-      setErrorMsg(
+      failWithError(
         needsMixedContentProxy
           ? 'ئەم کەناڵەی HTTP لە سەرچاوەکەوە لەکارکەوتووە یان پێویستی بە پرۆکسی سێرڤەرە.'
           : 'ئەم فۆرماتە یان بەستەرە لەم ئامێرەدا کارناکات.'
@@ -1336,50 +1601,57 @@ export function VideoPlayer({
 
     // 7s startup watchdog so heavy 1080p50 / HEVC / 10s-segment streams never abort prematurely on TV
     let watchdogTimer = window.setTimeout(() => {
+      if (!effectActive) return;
       if (!settled && video.readyState < 2) {
         advanceNativeFallback();
       }
     }, 7000);
 
     const handleReady = () => {
+      if (!effectActive) return;
       settled = true;
       clearWatchdog();
-      setIsLoading(false);
-      if (video.videoWidth > 0) {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
         recordWorkingMode();
+        commitSlotSwap();
       }
       attemptPlay();
     };
     const handlePlaying = () => {
+      if (!effectActive) return;
       settled = true;
       clearWatchdog();
-      setIsLoading(false);
-      setIsPlaying(true);
-      if (video.videoWidth > 0) {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
         recordWorkingMode();
+        commitSlotSwap();
       }
     };
     const handleResize = () => {
+      if (!effectActive) return;
       if (video.videoWidth > 0 && video.videoHeight > 0) {
         recordWorkingMode();
+        commitSlotSwap();
       }
     };
     const handleError = () => {
+      if (!effectActive) return;
       advanceNativeFallback();
     };
 
     // If native playback only emits sound (black screen) for >4.5s, surface a clear Kurdish HEVC notice
     let nativeAudioOnlyTicks = 0;
     const nativeVideoCheckTimer = window.setInterval(() => {
+      if (!effectActive) return;
       if (!video.paused && video.currentTime > 0.3) {
         if (video.videoWidth > 0 && video.videoHeight > 0) {
           recordWorkingMode();
+          commitSlotSwap();
           window.clearInterval(nativeVideoCheckTimer);
         } else {
           nativeAudioOnlyTicks += 1;
           if (nativeAudioOnlyTicks >= 5) {
             window.clearInterval(nativeVideoCheckTimer);
-            setErrorMsg('ئەم کەناڵە بە فۆرماتی HEVC/H.265 پەخش دەکرێت؛ تەنها دەنگی دێت و وێنەکەی لەم تیڤییەدا پشتگیری ناکرێت.');
+            failWithError('ئەم کەناڵە بە فۆرماتی HEVC/H.265 پەخش دەکرێت؛ تەنها دەنگی دێت و وێنەکەی لەم تیڤییەدا پشتگیری ناکرێت.');
           }
         }
       }
@@ -1392,6 +1664,7 @@ export function VideoPlayer({
     video.addEventListener('resize', handleResize);
     video.addEventListener('error', handleError);
     return () => {
+      effectActive = false;
       clearWatchdog();
       window.clearInterval(nativeVideoCheckTimer);
       video.removeEventListener('loadedmetadata', handleReady);
@@ -1400,8 +1673,16 @@ export function VideoPlayer({
       video.removeEventListener('playing', handlePlaying);
       video.removeEventListener('resize', handleResize);
       video.removeEventListener('error', handleError);
-      video.removeAttribute('src');
-      video.load();
+      const keepFrameAlive =
+        !unmountingRef.current &&
+        latestChannelIdRef.current !== channel.id &&
+        activeSlotRef.current === targetSlot &&
+        renderedChannelIdRef.current === channel.id;
+      if (keepFrameAlive) {
+        pauseAndSilenceSlot(targetSlot);
+        return;
+      }
+      releaseSlot(targetSlot);
     };
   }, [
     channel?.id,
@@ -1427,19 +1708,21 @@ export function VideoPlayer({
   ]);
 
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
+    const videos = videoRefs.current.filter((v): v is HTMLVideoElement => Boolean(v));
+    if (videos.length === 0) return;
 
     const resumeAfterFullscreenExit = () => {
-      if (userPausedRef.current) return;
+      const video = getActiveVideo();
+      if (!video || userPausedRef.current) return;
       video.muted = userMutedRef.current;
       setIsMuted(userMutedRef.current);
       if (!userMutedRef.current) setAutoMuted(false);
 
       const tryResume = () => {
-        if (!videoRef.current || userPausedRef.current) return;
-        if (videoRef.current.paused) {
-          void videoRef.current
+        const cur = getActiveVideo();
+        if (!cur || userPausedRef.current) return;
+        if (cur.paused) {
+          void cur
             .play()
             .then(() => setIsPlaying(true))
             .catch(() => {});
@@ -1470,20 +1753,24 @@ export function VideoPlayer({
     };
 
     document.addEventListener('fullscreenchange', onFsChange);
-    video.addEventListener('webkitbeginfullscreen', onWebkitBeginFs);
-    video.addEventListener('webkitendfullscreen', onWebkitEndFs);
+    videos.forEach((v) => {
+      v.addEventListener('webkitbeginfullscreen', onWebkitBeginFs);
+      v.addEventListener('webkitendfullscreen', onWebkitEndFs);
+    });
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
-      video.removeEventListener('webkitbeginfullscreen', onWebkitBeginFs);
-      video.removeEventListener('webkitendfullscreen', onWebkitEndFs);
+      videos.forEach((v) => {
+        v.removeEventListener('webkitbeginfullscreen', onWebkitBeginFs);
+        v.removeEventListener('webkitendfullscreen', onWebkitEndFs);
+      });
     };
-  }, [channel?.id]);
+  }, [channel?.id, activeSlot]);
 
   // Automatically restore audio on the first user interaction if browser auto-muted initially
   useEffect(() => {
     const restoreAudioOnGesture = () => {
       if (userMutedRef.current || !autoMutedRef.current) return;
-      const video = videoRef.current;
+      const video = getActiveVideo();
       if (!video) return;
       video.muted = false;
       setIsMuted(false);
@@ -1498,7 +1785,7 @@ export function VideoPlayer({
   }, []);
 
   const togglePlay = () => {
-    const video = videoRef.current;
+    const video = getActiveVideo();
     if (!video) return;
     // If browser auto-muted playback, tapping the video restores sound instead of pausing
     if (!video.paused && autoMutedRef.current && !userMutedRef.current) {
@@ -1509,6 +1796,7 @@ export function VideoPlayer({
     }
     if (video.paused) {
       userPausedRef.current = false;
+      setAutoplayBlocked(false);
       if (!userMutedRef.current) {
         video.muted = false;
         setIsMuted(false);
@@ -1523,7 +1811,7 @@ export function VideoPlayer({
   };
 
   const toggleMute = () => {
-    const video = videoRef.current;
+    const video = getActiveVideo();
     if (!video) return;
     const currentlyMuted = userMutedRef.current || video.muted;
     const nextMuted = !currentlyMuted;
@@ -1534,7 +1822,7 @@ export function VideoPlayer({
   };
 
   const handleVolumeChange = (nextVal: number) => {
-    const video = videoRef.current;
+    const video = getActiveVideo();
     setVolume(nextVal);
     if (video) {
       video.volume = nextVal;
@@ -1662,7 +1950,7 @@ export function VideoPlayer({
   }, [fullscreenSignal, channel, cssFullscreen]);
 
   const togglePip = () => {
-    const video = videoRef.current;
+    const video = getActiveVideo();
     if (!video || !document.pictureInPictureEnabled) return;
     if (document.pictureInPictureElement) {
       void document.exitPictureInPicture().catch(() => {});
@@ -1700,37 +1988,67 @@ export function VideoPlayer({
           : 'relative w-full aspect-video rounded-2xl border border-[#D4AF37]/25 shadow-2xl'
       }`}
     >
-      <video
-        ref={videoRef}
-        playsInline
-        preload="auto"
-        onClick={() => {
-          if (activeFullscreen && !showOsd && isPlaying) {
+      {([0, 1] as const).map((slot) => (
+        <video
+          key={slot}
+          ref={(el) => {
+            videoRefs.current[slot] = el;
+          }}
+          playsInline
+          preload="auto"
+          onClick={() => {
+            if (activeSlotRef.current !== slot) return;
+            if (activeFullscreen && !showOsd && isPlaying) {
+              revealOsd(3200);
+              return;
+            }
             revealOsd(3200);
-            return;
-          }
-          revealOsd(3200);
-          togglePlay();
-        }}
-        onPlay={() => setIsPlaying(true)}
-        onPause={() => setIsPlaying(false)}
-        className="w-full h-full object-contain bg-black cursor-pointer"
-      />
+            togglePlay();
+          }}
+          onPlay={() => {
+            if (activeSlotRef.current === slot) setIsPlaying(true);
+          }}
+          onPause={() => {
+            if (activeSlotRef.current === slot) setIsPlaying(false);
+          }}
+          className={`absolute inset-0 w-full h-full object-contain bg-black ${
+            activeSlot === slot
+              ? 'opacity-100 z-[2] cursor-pointer'
+              : 'opacity-0 z-[1] pointer-events-none'
+          }`}
+        />
+      ))}
 
-      {/* Loading Indicator */}
-      {isLoading && !errorMsg && (
-        <div className="absolute inset-0 bg-black/60 flex flex-col items-center justify-center gap-3 pointer-events-none">
+      {/* Loading Indicator: compact floating badge during channel zapping (never blacks out the previous picture) */}
+      {isLoading && !errorMsg && hasVisibleFrame && (
+        <div
+          className={`absolute z-30 flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-black/75 border border-[#D4AF37]/40 shadow-2xl pointer-events-none ${
+            cssFullscreen
+              ? 'top-[calc(1rem+env(safe-area-inset-top))] right-[calc(1rem+env(safe-area-inset-right))]'
+              : 'top-3 right-3'
+          }`}
+        >
+          <div className="w-4 h-4 rounded-full border-2 border-[#D4AF37]/30 border-t-[#D4AF37] animate-spin shrink-0" />
+          <span className="text-xs font-semibold text-[#F5F2EB] truncate max-w-[180px]">
+            {channel.name}
+          </span>
+        </div>
+      )}
+
+      {/* Initial Boot Loading Indicator (only before any frame has been rendered yet) */}
+      {isLoading && !errorMsg && !hasVisibleFrame && (
+        <div className="absolute inset-0 z-20 bg-black/75 flex flex-col items-center justify-center gap-3 pointer-events-none">
           <div className="w-10 h-10 rounded-full border-2 border-[#D4AF37]/25 border-t-[#D4AF37] animate-spin" />
           <span className="text-sm text-[#F5F2EB]">بارکردنی پەخش...</span>
         </div>
       )}
 
-      {/* Center Play Overlay if Paused / Autoplay Blocked */}
-      {!isLoading && !errorMsg && !isPlaying && (
+      {/* Center Play Overlay only when explicitly paused by user or genuinely blocked by browser autoplay */}
+      {!isLoading && !errorMsg && !isPlaying && (userPausedRef.current || autoplayBlocked) && (
         <button
           type="button"
           onClick={togglePlay}
-          className="absolute inset-0 bg-black/45 flex flex-col items-center justify-center gap-3 group/play"
+          className="absolute inset-0 z-20 bg-black/45 flex flex-col items-center justify-center gap-3 group/play"
           aria-label="دەستپێکردنی پەخش"
         >
           <span className="w-16 h-16 rounded-full bg-[#D4AF37] text-[#09090B] flex items-center justify-center shadow-2xl group-hover/play:scale-105 transition-transform">
@@ -1745,7 +2063,7 @@ export function VideoPlayer({
         <button
           type="button"
           onClick={() => {
-            const v = videoRef.current;
+            const v = getActiveVideo();
             if (v) {
               userMutedRef.current = false;
               v.muted = false;
@@ -1753,7 +2071,7 @@ export function VideoPlayer({
               setAutoMuted(false);
             }
           }}
-          className={`absolute z-20 px-3.5 py-2 rounded-xl bg-[#FACC15] text-[#09090B] font-bold text-xs flex items-center gap-2 shadow-xl hover:bg-[#FDE047] transition-colors ${
+          className={`absolute z-30 px-3.5 py-2 rounded-xl bg-[#FACC15] text-[#09090B] font-bold text-xs flex items-center gap-2 shadow-xl hover:bg-[#FDE047] transition-colors ${
             cssFullscreen
               ? 'top-[calc(1rem+env(safe-area-inset-top))] left-[calc(1rem+env(safe-area-inset-left))]'
               : 'top-3 left-3'
@@ -1766,7 +2084,7 @@ export function VideoPlayer({
 
       {/* Error State */}
       {errorMsg && (
-        <div className="absolute inset-0 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center gap-4">
+        <div className="absolute inset-0 z-20 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center gap-4">
           <p dir="rtl" className="text-sm sm:text-base text-[#FCA5A5] max-w-md leading-relaxed">
             {errorMsg}
           </p>
@@ -1848,7 +2166,7 @@ export function VideoPlayer({
 
       {/* Bottom Satellite Receiver OSD + Slim Controls */}
       <div
-        className={`absolute inset-x-0 bottom-0 z-10 flex flex-col gap-2 bg-gradient-to-t from-black/80 via-black/35 to-transparent pt-8 transition-opacity duration-300 ${
+        className={`absolute inset-x-0 bottom-0 z-30 flex flex-col gap-2 bg-gradient-to-t from-black/80 via-black/35 to-transparent pt-8 transition-opacity duration-300 ${
           cssFullscreen
             ? 'px-5 pb-4 sm:px-7 sm:pb-5'
             : 'pb-2 px-2 sm:pb-3 sm:px-3'
