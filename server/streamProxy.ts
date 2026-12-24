@@ -258,8 +258,17 @@ export async function handleStreamProxyRequest(
 
     if (definitelyPlaylist) {
       const playlistText = await upstream.text();
+      const normalizedStart = playlistText.replace(/^\uFEFF/, '').trimStart();
+      if (!normalizedStart.startsWith('#EXTM3U')) {
+        res.statusCode = 415;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.end('URL did not return a valid HLS playlist');
+        return;
+      }
       const rewritten = rewriteM3u8Playlist(playlistText, safeUrl.href);
-      if (method === 'GET' && !rangeHeader) {
+      const hasPerRequestToken =
+        /\/hlsr\/|[?&](?:token|sig|signature|expires|auth|wmsAuthSign)=/i.test(rewritten);
+      if (method === 'GET' && !rangeHeader && !hasPerRequestToken) {
         setCachedPlaylist(rawUrl, rewritten);
       }
       res.statusCode = 200;

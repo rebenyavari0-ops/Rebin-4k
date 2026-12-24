@@ -58,6 +58,16 @@ export function cleanStreamUrlInput(raw: string): string {
     candidate = `http://${candidate}`;
   }
 
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      parsed.pathname = parsed.pathname.replace(/\/{2,}/g, '/');
+      candidate = parsed.href;
+    }
+  } catch {
+    // keep cleaned candidate as-is
+  }
+
   return candidate.slice(0, 1000);
 }
 

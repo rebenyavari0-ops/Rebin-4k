@@ -48,16 +48,30 @@ function toXtreamHlsUrl(rawUrl: string): string | null {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
 
-    // Convert ?output=ts / ?output=mpegts / ?type=ts query params to HLS
+    // Normalize accidental duplicate slashes in pathname (e.g. //user//pass//id or //play/live.php)
+    const normalizedPath = parsed.pathname.replace(/\/{2,}/g, '/');
+    parsed.pathname = normalizedPath;
+
+    // Convert ?output=ts / ?output=mpegts / ?type=ts / ?extension=ts / ?ext=ts query params to HLS
     const outputParam = parsed.searchParams.get('output')?.toLowerCase();
     const typeParam = parsed.searchParams.get('type')?.toLowerCase();
-    if (outputParam === 'ts' || outputParam === 'mpegts' || typeParam === 'ts') {
-      if (outputParam) parsed.searchParams.set('output', 'm3u8');
-      if (typeParam) parsed.searchParams.set('type', 'm3u8_plus');
+    const extensionParam = parsed.searchParams.get('extension')?.toLowerCase();
+    const extParam = parsed.searchParams.get('ext')?.toLowerCase();
+    if (
+      outputParam === 'ts' ||
+      outputParam === 'mpegts' ||
+      typeParam === 'ts' ||
+      extensionParam === 'ts' ||
+      extParam === 'ts'
+    ) {
+      if (outputParam === 'ts' || outputParam === 'mpegts') parsed.searchParams.set('output', 'm3u8');
+      if (typeParam === 'ts') parsed.searchParams.set('type', 'm3u8_plus');
+      if (extensionParam === 'ts') parsed.searchParams.set('extension', 'm3u8');
+      if (extParam === 'ts') parsed.searchParams.set('ext', 'm3u8');
       return parsed.href;
     }
 
-    const p = parsed.pathname;
+    const p = normalizedPath;
     if (p.toLowerCase().endsWith('.m3u8')) return null;
 
     const liveMatch = p.match(/^\/live\/([^/]+)\/([^/]+)\/(\d+)(?:\.ts)?$/i);
@@ -103,7 +117,7 @@ type PlaybackModeCacheEntry =
   | 'mpegts-direct'
   | 'mpegts-proxy';
 
-const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v4';
+const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v5';
 const MODE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MODE_CACHE_MAX_ENTRIES = 160;
 
@@ -168,7 +182,7 @@ function writePersistedModeCache(map: Map<string, { mode: PlaybackModeCacheEntry
 function isLikelyMpegTsUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
-    const path = parsed.pathname.toLowerCase();
+    const path = parsed.pathname.replace(/\/{2,}/g, '/').toLowerCase();
     if (
       path.endsWith('.m3u8') ||
       path.endsWith('.m3u') ||
@@ -180,10 +194,11 @@ function isLikelyMpegTsUrl(rawUrl: string): boolean {
     }
     if (path.endsWith('.ts') || path.includes('/play/')) return true;
     const output = (parsed.searchParams.get('output') || '').toLowerCase();
-    if (output === 'ts' || output === 'mpegts') return true;
+    const ext = (parsed.searchParams.get('extension') || parsed.searchParams.get('ext') || '').toLowerCase();
+    if (output === 'ts' || output === 'mpegts' || ext === 'ts') return true;
     // Xtream raw live stream URLs (/live/user/pass/123 or /user/pass/123)
-    if (/^\/live\/[^/]+\/[^/]+\/\d+$/i.test(parsed.pathname)) return true;
-    const rootMatch = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/(\d+)$/i);
+    if (/^\/live\/[^/]+\/[^/]+\/\d+$/i.test(path)) return true;
+    const rootMatch = path.match(/^\/([^/]+)\/([^/]+)\/(\d+)$/i);
     if (rootMatch) {
       const first = rootMatch[1].toLowerCase();
       if (first !== 'movie' && first !== 'series' && first !== 'timeshift' && first !== 'live' && first !== 'api') {
@@ -368,7 +383,7 @@ export function VideoPlayer({
     !isIosDevice &&
     !forceHls &&
     !forceNative &&
-    (forceMpegTs || isLikelyMpegTsUrl(originalStreamUrl));
+    (forceMpegTs || (isLikelyMpegTsUrl(originalStreamUrl) && (disableXtreamHls || !xtreamHlsCandidate)));
   const rawStreamUrl =
     !preferRawMpegTs && !disableXtreamHls && xtreamHlsCandidate
       ? xtreamHlsCandidate
@@ -617,7 +632,9 @@ export function VideoPlayer({
       pathnameLower.endsWith('.m3u') ||
       rawStreamUrl.toLowerCase().includes('m3u8') ||
       rawStreamUrl.toLowerCase().includes('output=hls') ||
-      rawStreamUrl.toLowerCase().includes('type=m3u8');
+      rawStreamUrl.toLowerCase().includes('type=m3u8') ||
+      rawStreamUrl.toLowerCase().includes('extension=m3u8') ||
+      rawStreamUrl.toLowerCase().includes('ext=m3u8');
 
     const likelyMpegTs = isLikelyMpegTsUrl(rawStreamUrl);
     const canUseMpegTs =
@@ -1104,7 +1121,27 @@ export function VideoPlayer({
         }
 
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          const isUsingConvertedXtreamHls = Boolean(!disableXtreamHls && xtreamHlsCandidate);
+          const fallBackToRawOriginal = () => {
+            updateChannelFlags(() => ({
+              disableXtreamHls: true,
+              forceHls: false,
+              forceMpegTs: canUseMpegTs && !isIosDevice,
+              forceNative: isIosDevice,
+              bypassProxy: isAndroidTvWebView,
+              useProxy: false,
+              triedProxy: false,
+              triedMpegTsDirect: false,
+              triedMpegTsProxy: false,
+              triedNativeDirect: false,
+              triedNativeProxy: false,
+            }));
+          };
           if (statusCode === 415) {
+            if (isUsingConvertedXtreamHls) {
+              fallBackToRawOriginal();
+              return;
+            }
             setIsLoading(false);
             setErrorMsg(buildErrorMessage(415));
             return;
@@ -1113,8 +1150,16 @@ export function VideoPlayer({
             updateChannelFlags(() => ({ useProxy: true, bypassProxy: false, triedProxy: true }));
             return;
           }
-          if (!disableXtreamHls && xtreamHlsCandidate && statusCode === 404) {
-            updateChannelFlags(() => ({ disableXtreamHls: true }));
+          if (
+            isUsingConvertedXtreamHls &&
+            (statusCode === 400 ||
+              statusCode === 401 ||
+              statusCode === 403 ||
+              statusCode === 404 ||
+              statusCode === 405 ||
+              (statusCode && statusCode >= 500))
+          ) {
+            fallBackToRawOriginal();
             return;
           }
           if (
@@ -1127,6 +1172,10 @@ export function VideoPlayer({
           ) {
             networkRetryAttempts += 1;
             hls.startLoad();
+            return;
+          }
+          if (isUsingConvertedXtreamHls) {
+            fallBackToRawOriginal();
             return;
           }
           // On Android TV WebView, if the cloud proxy failed (e.g. datacenter IP blocked / 403 / 429 / 502),
@@ -1156,16 +1205,26 @@ export function VideoPlayer({
           return;
         }
 
-        // Manifest parsing error (often a raw live video/mp2t stream!) -> try mpegts.js first, then original URL / native
+        // Manifest parsing error (often a raw live video/mp2t stream!) -> switch back to original raw URL & try mpegts.js
+        if (!disableXtreamHls && xtreamHlsCandidate) {
+          updateChannelFlags(() => ({
+            disableXtreamHls: true,
+            forceHls: false,
+            forceMpegTs: canUseMpegTs && !isIosDevice,
+            forceNative: isIosDevice,
+            bypassProxy: isAndroidTvWebView,
+            useProxy: false,
+            triedProxy: false,
+            triedMpegTsDirect: false,
+            triedMpegTsProxy: false,
+          }));
+          return;
+        }
         if (
           data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
           data.details === Hls.ErrorDetails.LEVEL_PARSING_ERROR
         ) {
           if (tryMpegTsFallback()) return;
-        }
-        if (!disableXtreamHls && xtreamHlsCandidate && statusCode !== 404) {
-          updateChannelFlags(() => ({ disableXtreamHls: true }));
-          return;
         }
         if (tryMpegTsFallback()) return;
         if (tryNativeFallback()) return;
