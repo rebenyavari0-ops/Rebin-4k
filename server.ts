@@ -959,10 +959,12 @@ async function startServer(): Promise<void> {
   // SSRF-safe HTTP/HTTPS Stream Proxy (solves mixed-content HTTP streams, extensionless HLS & CORS)
   app.get('/api/stream-proxy', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const allowAllVariants = req.query.all === '1';
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
     await handleStreamProxyRequest(rawUrl, {
       method: req.method,
       rangeHeader,
+      allowAllVariants,
       onClose: (listener) => {
         res.on('close', () => {
           if (!res.writableEnded) {

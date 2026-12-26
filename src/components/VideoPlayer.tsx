@@ -118,7 +118,7 @@ type PlaybackModeCacheEntry =
   | 'mpegts-direct'
   | 'mpegts-proxy';
 
-const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v7';
+const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v8';
 const MODE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MODE_CACHE_MAX_ENTRIES = 160;
 
@@ -415,6 +415,7 @@ export function VideoPlayer({
     forceMpegTs: boolean;
     hevcNativeHandOff: boolean;
     disableXtreamHls: boolean;
+    allowAllVariants: boolean;
     triedProxy: boolean;
     triedHlsDirect: boolean;
     triedHlsProxy: boolean;
@@ -431,6 +432,7 @@ export function VideoPlayer({
     forceMpegTs: false,
     hevcNativeHandOff: false,
     disableXtreamHls: false,
+    allowAllVariants: false,
     triedProxy: false,
     triedHlsDirect: false,
     triedHlsProxy: false,
@@ -478,14 +480,17 @@ export function VideoPlayer({
       cachedMode === 'native-direct' ||
       cachedMode === 'mpegts-direct' ||
       cachedMode === 'hls-direct',
+    // Android TV WebView plays direct hardware HLS (<video src>) with NO CORS, NO Vercel hop,
+    // and FULL hardware H.264 + H.265/HEVC MediaCodec decoding — dramatically faster and fixes audio-only!
     forceNative:
       cachedMode === 'native-direct' ||
       cachedMode === 'native-proxy' ||
-      (!cachedMode && isIosDevice),
+      (!cachedMode && (isIosDevice || isAndroidTvWebView)),
     forceHls: cachedMode === 'hls-direct' || cachedMode === 'hls-proxy',
     forceMpegTs: cachedMode === 'mpegts-direct' || cachedMode === 'mpegts-proxy',
     hevcNativeHandOff: false,
     disableXtreamHls: cachedRaw,
+    allowAllVariants: false,
     triedProxy: cachedMode === 'hls-proxy' || cachedMode === 'mpegts-proxy',
     triedHlsDirect: cachedMode === 'hls-direct',
     triedHlsProxy: cachedMode === 'hls-proxy',
@@ -503,6 +508,7 @@ export function VideoPlayer({
     forceMpegTs,
     hevcNativeHandOff,
     disableXtreamHls,
+    allowAllVariants,
     triedProxy,
     triedHlsDirect,
     triedHlsProxy,
@@ -565,10 +571,10 @@ export function VideoPlayer({
   const resolvedUrl = useMemo(() => {
     if (!rawStreamUrl) return '';
     if (effectiveProxy) {
-      return `/api/stream-proxy?url=${encodeURIComponent(rawStreamUrl)}`;
+      return `/api/stream-proxy?url=${encodeURIComponent(rawStreamUrl)}${allowAllVariants ? '&all=1' : ''}`;
     }
     return rawStreamUrl;
-  }, [rawStreamUrl, effectiveProxy]);
+  }, [rawStreamUrl, effectiveProxy, allowAllVariants]);
 
   useEffect(() => {
     setErrorMsg(null);
@@ -1371,12 +1377,17 @@ export function VideoPlayer({
           if (data.levels.length > 1) {
             const bestIdx = pickBestLevelIndex(triedFailedLevels);
             const chosenIdx = bestIdx >= 0 ? bestIdx : data.levels.length - 1;
+            const chosenBitrate = data.levels[chosenIdx]?.bitrate || 0;
             lockedLevelIdx = chosenIdx;
-            // Pin strictly BEFORE startLoad so zero blurry SD frames or incompatible HEVC tiers
-            // are fetched when a clean H.264 variant exists
+            // Pin strictly BEFORE startLoad so quality NEVER starts blurry or drops down mid-stream
             hls.startLevel = chosenIdx;
             hls.autoLevelCapping = chosenIdx;
             hls.currentLevel = chosenIdx;
+            hls.loadLevel = chosenIdx;
+            hls.nextLevel = chosenIdx;
+            if (chosenBitrate > 0) {
+              hls.config.minAutoBitrate = Math.max(0, chosenBitrate - 1);
+            }
           }
         }
         hls.startLoad(-1);
@@ -1387,6 +1398,8 @@ export function VideoPlayer({
         if (!effectActive) return;
         if (lockedLevelIdx >= 0 && data.level !== lockedLevelIdx && !triedFailedLevels.has(lockedLevelIdx)) {
           hls.currentLevel = lockedLevelIdx;
+          hls.loadLevel = lockedLevelIdx;
+          hls.nextLevel = lockedLevelIdx;
         }
       });
 
@@ -1455,13 +1468,14 @@ export function VideoPlayer({
         }
 
         // If a locked top-tier sub-playlist returned 404/5xx, try the next highest healthy tier
-        if (
-          data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR &&
-          lockedLevelIdx >= 0 &&
-          hls.levels &&
-          hls.levels.length > 1
-        ) {
-          if (switchToNextBestLevel()) return;
+        if (data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR) {
+          if (lockedLevelIdx >= 0 && hls.levels && hls.levels.length > 1) {
+            if (switchToNextBestLevel()) return;
+          }
+          if (effectiveProxy && !allowAllVariants) {
+            updateChannelFlags(() => ({ allowAllVariants: true }));
+            return;
+          }
         }
 
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
@@ -1609,6 +1623,7 @@ export function VideoPlayer({
     // Native HLS (iOS Safari / Android TV WebView hardware MediaCodec) or direct MP4/WebM/OGG/MOV
     video.src = resolvedUrl;
     video.load();
+    attemptPlay();
 
     let settled = false;
     let fallbackTriggered = false;
@@ -1716,13 +1731,13 @@ export function VideoPlayer({
       );
     };
 
-    // 4.8s startup watchdog so stalled streams switch quickly to working fallback modes
+    // Fast startup watchdog: Android TV switches quickly to fallback if native HLS isn't accepted
     let watchdogTimer = window.setTimeout(() => {
       if (!effectActive) return;
       if (!settled && video.readyState < 2) {
         advanceNativeFallback(false);
       }
-    }, 4800);
+    }, isAndroidTvWebView ? 3800 : 4800);
 
     const handleReady = () => {
       if (!effectActive) return;
@@ -1752,11 +1767,17 @@ export function VideoPlayer({
     };
     const handleError = () => {
       if (!effectActive) return;
+      if (effectiveProxy && !allowAllVariants) {
+        updateChannelFlags(() => ({ allowAllVariants: true }));
+        return;
+      }
       advanceNativeFallback(false);
     };
 
-    // Give slow live IPTV streams (~8s) to deliver their first video IDR keyframe before trying fallbacks
+    // Detect audio-only black screens quickly on TV (3.5s) while giving iOS slow-GOP streams ~5.6s
     let nativeAudioOnlyTicks = 0;
+    const nativeMaxTicks = isAndroidTvWebView ? 5 : 7;
+    const nativeTickMs = isAndroidTvWebView ? 700 : 800;
     const nativeVideoCheckTimer = window.setInterval(() => {
       if (!effectActive) return;
       if (!video.paused && video.currentTime > 0.3) {
@@ -1768,13 +1789,13 @@ export function VideoPlayer({
           nativeAudioOnlyTicks = 0;
         } else {
           nativeAudioOnlyTicks += 1;
-          if (nativeAudioOnlyTicks >= 9) {
+          if (nativeAudioOnlyTicks >= nativeMaxTicks) {
             window.clearInterval(nativeVideoCheckTimer);
             advanceNativeFallback(true);
           }
         }
       }
-    }, 900);
+    }, nativeTickMs);
 
     video.addEventListener('loadedmetadata', handleReady);
     video.addEventListener('loadeddata', handleReady);
@@ -1815,6 +1836,7 @@ export function VideoPlayer({
     forceMpegTs,
     hevcNativeHandOff,
     disableXtreamHls,
+    allowAllVariants,
     triedProxy,
     triedHlsDirect,
     triedHlsProxy,
@@ -2215,6 +2237,7 @@ export function VideoPlayer({
                   forceMpegTs: false,
                   hevcNativeHandOff: false,
                   disableXtreamHls: false,
+                  allowAllVariants: false,
                   triedProxy: false,
                   triedHlsDirect: false,
                   triedHlsProxy: false,

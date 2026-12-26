@@ -82,7 +82,7 @@ function scoreStreamVariant(infLine: string): { tier: number; quality: number } 
   return { tier: getVariantCodecTier(infLine), quality };
 }
 
-function sortMasterVariantsHighestFirst(lines: string[]): string[] {
+function sortMasterVariantsHighestFirst(lines: string[], lockTopVariant = true): string[] {
   if (!lines.some((l) => l.trimStart().startsWith('#EXT-X-STREAM-INF:'))) {
     return lines;
   }
@@ -116,10 +116,15 @@ function sortMasterVariantsHighestFirst(lines: string[]): string[] {
 
   if (variants.length <= 1) return lines;
   variants.sort((a, b) => (b.tier !== a.tier ? b.tier - a.tier : b.quality - a.quality));
-  return [...headerLines, ...variants.flatMap((v) => v.block), ...trailingLines];
+  const selected = lockTopVariant ? [variants[0]] : variants;
+  return [...headerLines, ...selected.flatMap((v) => v.block), ...trailingLines];
 }
 
-export function rewriteM3u8Playlist(playlistText: string, baseForRelative: string): string {
+export function rewriteM3u8Playlist(
+  playlistText: string,
+  baseForRelative: string,
+  lockTopVariant = true
+): string {
   const rewrittenLines = playlistText.split(/\r?\n/).map((line) => {
     const trimmed = line.trim();
     if (!trimmed) return line;
@@ -142,7 +147,7 @@ export function rewriteM3u8Playlist(playlistText: string, baseForRelative: strin
       return line;
     }
   });
-  return sortMasterVariantsHighestFirst(rewrittenLines).join('\n');
+  return sortMasterVariantsHighestFirst(rewrittenLines, lockTopVariant).join('\n');
 }
 
 function startsWithExtM3u(chunk: Uint8Array): boolean {
@@ -166,15 +171,18 @@ export async function handleStreamProxyRequest(
   options: {
     method?: string;
     rangeHeader?: string;
+    allowAllVariants?: boolean;
     onClose?: (listener: () => void) => void;
     res: ServerResponse;
   }
 ): Promise<void> {
-  const { method = 'GET', rangeHeader, onClose, res } = options;
+  const { method = 'GET', rangeHeader, allowAllVariants = false, onClose, res } = options;
+  const cacheKey = allowAllVariants ? `${rawUrl}|all` : rawUrl;
+  const lockTopVariant = !allowAllVariants;
 
   try {
     if (method === 'GET' && !rangeHeader) {
-      const cached = getCachedPlaylist(rawUrl);
+      const cached = getCachedPlaylist(cacheKey);
       if (cached !== null) {
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
@@ -310,11 +318,11 @@ export async function handleStreamProxyRequest(
         res.end('URL did not return a valid HLS playlist');
         return;
       }
-      const rewritten = rewriteM3u8Playlist(playlistText, safeUrl.href);
+      const rewritten = rewriteM3u8Playlist(playlistText, safeUrl.href, lockTopVariant);
       const hasPerRequestToken =
         /\/hlsr\/|[?&](?:token|sig|signature|expires|auth|wmsAuthSign)=/i.test(rewritten);
       if (method === 'GET' && !rangeHeader && !hasPerRequestToken) {
-        setCachedPlaylist(rawUrl, rewritten);
+        setCachedPlaylist(cacheKey, rewritten);
       }
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
@@ -371,11 +379,11 @@ export async function handleStreamProxyRequest(
         }
       }
       const playlistText = Buffer.concat(chunks).toString('utf8');
-      const rewritten = rewriteM3u8Playlist(playlistText, safeUrl.href);
+      const rewritten = rewriteM3u8Playlist(playlistText, safeUrl.href, lockTopVariant);
       const hasPerRequestToken =
         /\/hlsr\/|[?&](?:token|sig|signature|expires|auth|wmsAuthSign)=/i.test(rewritten);
       if (method === 'GET' && !rangeHeader && !hasPerRequestToken) {
-        setCachedPlaylist(rawUrl, rewritten);
+        setCachedPlaylist(cacheKey, rewritten);
       }
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
