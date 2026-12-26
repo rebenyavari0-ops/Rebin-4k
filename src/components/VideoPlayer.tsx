@@ -118,7 +118,7 @@ type PlaybackModeCacheEntry =
   | 'mpegts-direct'
   | 'mpegts-proxy';
 
-const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v6';
+const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v7';
 const MODE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MODE_CACHE_MAX_ENTRIES = 160;
 
@@ -170,17 +170,19 @@ function browserMseSupportsHevc(codecHint?: string): boolean {
   });
 }
 
-function readPersistedModeCache(): Map<string, { mode: PlaybackModeCacheEntry; ts: number }> {
-  const map = new Map<string, { mode: PlaybackModeCacheEntry; ts: number }>();
+type ModeCacheRecord = { mode: PlaybackModeCacheEntry; raw?: boolean; ts: number };
+
+function readPersistedModeCache(): Map<string, ModeCacheRecord> {
+  const map = new Map<string, ModeCacheRecord>();
   if (typeof window === 'undefined') return map;
   try {
     const raw = window.localStorage.getItem(MODE_CACHE_STORAGE_KEY);
     if (!raw) return map;
-    const parsed = JSON.parse(raw) as Record<string, { mode?: PlaybackModeCacheEntry; ts?: number }>;
+    const parsed = JSON.parse(raw) as Record<string, { mode?: PlaybackModeCacheEntry; raw?: boolean; ts?: number }>;
     const now = Date.now();
     for (const [key, val] of Object.entries(parsed)) {
       if (val && typeof val.mode === 'string' && typeof val.ts === 'number' && now - val.ts < MODE_CACHE_TTL_MS) {
-        map.set(key, { mode: val.mode, ts: val.ts });
+        map.set(key, { mode: val.mode, raw: Boolean(val.raw), ts: val.ts });
       }
     }
   } catch {
@@ -189,13 +191,13 @@ function readPersistedModeCache(): Map<string, { mode: PlaybackModeCacheEntry; t
   return map;
 }
 
-function writePersistedModeCache(map: Map<string, { mode: PlaybackModeCacheEntry; ts: number }>): void {
+function writePersistedModeCache(map: Map<string, ModeCacheRecord>): void {
   if (typeof window === 'undefined') return;
   try {
     const entries = Array.from(map.entries())
       .sort((a, b) => b[1].ts - a[1].ts)
       .slice(0, MODE_CACHE_MAX_ENTRIES);
-    const obj: Record<string, { mode: PlaybackModeCacheEntry; ts: number }> = {};
+    const obj: Record<string, ModeCacheRecord> = {};
     for (const [k, v] of entries) {
       obj[k] = v;
     }
@@ -387,7 +389,7 @@ export function VideoPlayer({
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 
   // Remember the fastest working playback mode per channel across reloads so zapping back is instant
-  const channelModeCacheRef = useRef<Map<string, { mode: PlaybackModeCacheEntry; ts: number }> | null>(null);
+  const channelModeCacheRef = useRef<Map<string, ModeCacheRecord> | null>(null);
   if (channelModeCacheRef.current === null) {
     channelModeCacheRef.current = readPersistedModeCache();
   }
@@ -457,6 +459,7 @@ export function VideoPlayer({
   const modeCacheKey = activeChannelId && originalStreamUrl ? `${activeChannelId}|${originalStreamUrl}` : '';
   const cachedEntry = modeCacheKey ? channelModeCacheRef.current?.get(modeCacheKey) : undefined;
   const cachedMode = cachedEntry?.mode;
+  const cachedRaw = Boolean(cachedEntry?.raw);
 
   const preferDirectOnTv =
     isAndroidTvWebView &&
@@ -482,7 +485,7 @@ export function VideoPlayer({
     forceHls: cachedMode === 'hls-direct' || cachedMode === 'hls-proxy',
     forceMpegTs: cachedMode === 'mpegts-direct' || cachedMode === 'mpegts-proxy',
     hevcNativeHandOff: false,
-    disableXtreamHls: false,
+    disableXtreamHls: cachedRaw,
     triedProxy: cachedMode === 'hls-proxy' || cachedMode === 'mpegts-proxy',
     triedHlsDirect: cachedMode === 'hls-direct',
     triedHlsProxy: cachedMode === 'hls-proxy',
@@ -932,7 +935,11 @@ export function VideoPlayer({
             : effectiveProxy
               ? 'native-proxy'
               : 'native-direct');
-      channelModeCacheRef.current.set(modeCacheKey, { mode, ts: Date.now() });
+      channelModeCacheRef.current.set(modeCacheKey, {
+        mode,
+        raw: disableXtreamHls || undefined,
+        ts: Date.now(),
+      });
       writePersistedModeCache(channelModeCacheRef.current);
     };
 
@@ -1061,7 +1068,7 @@ export function VideoPlayer({
         {
           enableWorker: false,
           enableStashBuffer: true,
-          stashInitialSize: isAndroidTvWebView ? 128 * 1024 : 256 * 1024,
+          stashInitialSize: isAndroidTvWebView ? 64 * 1024 : 96 * 1024,
           lazyLoad: false,
           liveBufferLatencyChasing: false,
           autoCleanupSourceBuffer: true,
@@ -1136,7 +1143,7 @@ export function VideoPlayer({
         if (!settled && video.readyState < 2) {
           advanceMpegTsFallback();
         }
-      }, 7000);
+      }, 4500);
 
       const handleReady = () => {
         if (!effectActive) return;
@@ -1257,8 +1264,8 @@ export function VideoPlayer({
         enableWorker: typeof Worker !== 'undefined',
         enableSoftwareAES: true,
         lowLatencyMode: false,
-        liveSyncDurationCount: 3,
-        liveMaxLatencyDurationCount: 10,
+        liveSyncDurationCount: 2,
+        liveMaxLatencyDurationCount: 8,
         startLevel: -1,
         startFragPrefetch: true,
         capLevelToPlayerSize: false,
@@ -1267,20 +1274,20 @@ export function VideoPlayer({
         abrBandWidthUpFactor: 0.99,
         abrEwmaFastLive: 3.0,
         abrEwmaSlowLive: 8.0,
-        maxBufferLength: isAndroidTvWebView ? 15 : 24,
-        maxMaxBufferLength: isAndroidTvWebView ? 25 : 48,
-        maxBufferSize: isAndroidTvWebView ? 30 * 1000 * 1000 : 80 * 1000 * 1000,
-        backBufferLength: isAndroidTvWebView ? 4 : 12,
+        maxBufferLength: isAndroidTvWebView ? 12 : 18,
+        maxMaxBufferLength: isAndroidTvWebView ? 22 : 36,
+        maxBufferSize: isAndroidTvWebView ? 25 * 1000 * 1000 : 60 * 1000 * 1000,
+        backBufferLength: isAndroidTvWebView ? 4 : 10,
         maxBufferHole: 0.5,
-        manifestLoadingTimeOut: 6500,
-        manifestLoadingMaxRetry: 1,
-        manifestLoadingRetryDelay: 150,
-        levelLoadingTimeOut: 6500,
+        manifestLoadingTimeOut: 4000,
+        manifestLoadingMaxRetry: 0,
+        manifestLoadingRetryDelay: 100,
+        levelLoadingTimeOut: 4500,
         levelLoadingMaxRetry: 1,
-        levelLoadingRetryDelay: 150,
-        fragLoadingTimeOut: 12000,
-        fragLoadingMaxRetry: 3,
-        fragLoadingRetryDelay: 250,
+        levelLoadingRetryDelay: 100,
+        fragLoadingTimeOut: 9000,
+        fragLoadingMaxRetry: 2,
+        fragLoadingRetryDelay: 150,
       });
       slotHlsRefs.current[targetSlot] = hls;
       hls.loadSource(resolvedUrl);
@@ -1294,6 +1301,14 @@ export function VideoPlayer({
         }
       };
 
+      let playedOnFirstFrag = false;
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        if (!effectActive || playedOnFirstFrag) return;
+        playedOnFirstFrag = true;
+        attemptPlay();
+      });
+
+      video.addEventListener('loadedmetadata', handleHlsFrameReady);
       video.addEventListener('loadeddata', handleHlsFrameReady);
       video.addEventListener('canplay', handleHlsFrameReady);
       video.addEventListener('playing', handleHlsFrameReady);
@@ -1571,6 +1586,7 @@ export function VideoPlayer({
       return () => {
         effectActive = false;
         window.clearInterval(hlsVideoCheckTimer);
+        video.removeEventListener('loadedmetadata', handleHlsFrameReady);
         video.removeEventListener('loadeddata', handleHlsFrameReady);
         video.removeEventListener('canplay', handleHlsFrameReady);
         video.removeEventListener('playing', handleHlsFrameReady);
@@ -1700,13 +1716,13 @@ export function VideoPlayer({
       );
     };
 
-    // 7s startup watchdog so heavy 1080p50 / HEVC / 10s-segment streams never abort prematurely on TV
+    // 4.8s startup watchdog so stalled streams switch quickly to working fallback modes
     let watchdogTimer = window.setTimeout(() => {
       if (!effectActive) return;
       if (!settled && video.readyState < 2) {
         advanceNativeFallback(false);
       }
-    }, 7000);
+    }, 4800);
 
     const handleReady = () => {
       if (!effectActive) return;

@@ -2,19 +2,20 @@ import type { ServerResponse } from 'node:http';
 import { safeFetchPublic } from './security.ts';
 
 const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024;
-const PLAYLIST_CACHE_TTL_MS = 3000;
+const PLAYLIST_CACHE_TTL_MS = 4000;
 const PLAYLIST_CACHE_MAX = 150;
 const UA_HOST_CACHE_MAX = 250;
 
-type UaProfile = 'player' | 'iptv' | 'browser' | 'vlc';
+type UaProfile = 'player' | 'iptv' | 'browser' | 'vlc' | 'lavf';
 
 const PLAYER_USER_AGENT = 'Rebin4K-Player/1.0';
 const IPTV_USER_AGENT = 'IPTVSmartersPlayer';
+const LAVF_USER_AGENT = 'Lavf/58.76.100';
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const VLC_USER_AGENT = 'VLC/3.0.20 LibVLC/3.0.20';
 
-const UA_ORDER: UaProfile[] = ['vlc', 'iptv', 'browser', 'player'];
+const UA_ORDER: UaProfile[] = ['vlc', 'iptv', 'lavf', 'browser', 'player'];
 
 const playlistCache = new Map<string, { body: string; expiresAt: number }>();
 const hostPreferredUa = new Map<string, UaProfile>();
@@ -49,6 +50,7 @@ function rememberHostUa(host: string, profile: UaProfile): void {
 function getUaString(profile: UaProfile): string {
   if (profile === 'vlc') return VLC_USER_AGENT;
   if (profile === 'iptv') return IPTV_USER_AGENT;
+  if (profile === 'lavf') return LAVF_USER_AGENT;
   if (profile === 'browser') return BROWSER_USER_AGENT;
   return PLAYER_USER_AGENT;
 }
@@ -204,42 +206,67 @@ export async function handleStreamProxyRequest(
       ...(rangeHeader ? { Range: rangeHeader } : {}),
     });
 
-    let fetched = await safeFetchPublic(rawUrl, {
-      headers: buildHeaders(candidates[0], requestOrigin),
-      timeoutMs: 5000,
-    });
+    let fetched: { response: globalThis.Response; finalUrl: URL } | null = null;
+    try {
+      fetched = await safeFetchPublic(rawUrl, {
+        headers: buildHeaders(candidates[0], requestOrigin),
+        timeoutMs: 3500,
+      });
+    } catch {
+      fetched = null;
+    }
 
     if (!fetched) {
-      res.statusCode = 400;
-      res.end('Invalid stream URL');
+      res.statusCode = 504;
+      res.end('Upstream timeout or invalid URL');
       return;
     }
 
     const shouldRetryStatus = (status: number) =>
-      status === 400 || status === 401 || status === 403 || status === 405 || status === 406;
+      status === 400 ||
+      status === 401 ||
+      status === 403 ||
+      status === 405 ||
+      status === 406 ||
+      status === 429;
 
     if (fetched.response.ok || fetched.response.status === 206) {
       if (requestHost) rememberHostUa(requestHost, candidates[0]);
       rememberHostUa(fetched.finalUrl.host.toLowerCase(), candidates[0]);
     } else if (shouldRetryStatus(fetched.response.status)) {
-      const origin = buildUpstreamOrigin(fetched.finalUrl.href);
-      for (let i = 1; i < candidates.length; i += 1) {
-        const profile = candidates[i];
+      const origin = buildUpstreamOrigin(fetched.finalUrl.href) || requestOrigin;
+      const fallbackProfiles = candidates.slice(1);
+      const raceControllers = fallbackProfiles.map(() => new AbortController());
+      let won = false;
+
+      const winner = await Promise.any(
+        fallbackProfiles.map(async (profile, idx) => {
+          const attempt = await safeFetchPublic(rawUrl, {
+            headers: buildHeaders(profile, origin),
+            timeoutMs: 3200,
+            signal: raceControllers[idx].signal,
+          });
+          if (!attempt || (!attempt.response.ok && attempt.response.status !== 206)) {
+            await attempt?.response.body?.cancel().catch(() => {});
+            throw new Error(`UA ${profile} rejected`);
+          }
+          if (won) {
+            await attempt.response.body?.cancel().catch(() => {});
+            throw new Error('Already settled');
+          }
+          won = true;
+          raceControllers.forEach((ctrl, j) => {
+            if (j !== idx) ctrl.abort();
+          });
+          return { profile, attempt };
+        })
+      ).catch(() => null);
+
+      if (winner) {
         await fetched.response.body?.cancel().catch(() => {});
-        const retryFetched = await safeFetchPublic(rawUrl, {
-          headers: buildHeaders(profile, origin),
-          timeoutMs: 3000,
-        });
-        if (!retryFetched) break;
-        fetched = retryFetched;
-        if (retryFetched.response.ok || retryFetched.response.status === 206) {
-          if (requestHost) rememberHostUa(requestHost, profile);
-          rememberHostUa(retryFetched.finalUrl.host.toLowerCase(), profile);
-          break;
-        }
-        if (!shouldRetryStatus(retryFetched.response.status)) {
-          break;
-        }
+        fetched = winner.attempt;
+        if (requestHost) rememberHostUa(requestHost, winner.profile);
+        rememberHostUa(winner.attempt.finalUrl.host.toLowerCase(), winner.profile);
       }
     }
 

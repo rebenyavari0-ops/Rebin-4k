@@ -134,7 +134,7 @@ export function validateStreamUrlSyntax(rawUrl: string): URL | null {
   }
 }
 
-const DNS_CACHE_TTL_MS = 60_000;
+const DNS_CACHE_TTL_MS = 5 * 60_000;
 const DNS_CACHE_MAX_ENTRIES = 300;
 const verifiedPublicHostCache = new Map<string, number>();
 
@@ -194,9 +194,14 @@ export function resolveSafeUploadPath(baseDir: string, filename: string): string
 
 export async function safeFetchPublic(
   rawUrl: string,
-  options: { headers?: Record<string, string>; timeoutMs?: number } = {}
+  options: { headers?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<{ response: globalThis.Response; finalUrl: URL } | null> {
   let currentRaw = rawUrl;
+  const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? 15000);
+  const combinedSignal = options.signal
+    ? AbortSignal.any([options.signal, timeoutSignal])
+    : timeoutSignal;
+
   for (let hop = 0; hop < 6; hop++) {
     const safeUrl = await validatePublicOutboundUrl(currentRaw);
     if (!safeUrl) return null;
@@ -204,11 +209,12 @@ export async function safeFetchPublic(
     const resp = await fetch(safeUrl.href, {
       headers: options.headers,
       redirect: 'manual',
-      signal: AbortSignal.timeout(options.timeoutMs ?? 15000),
+      signal: combinedSignal,
     });
 
     if (resp.status >= 300 && resp.status < 400) {
       const location = resp.headers.get('location');
+      await resp.body?.cancel().catch(() => {});
       if (!location) return null;
       currentRaw = new URL(location, safeUrl.href).href;
       continue;

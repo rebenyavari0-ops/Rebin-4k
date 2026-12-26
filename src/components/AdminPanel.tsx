@@ -101,7 +101,7 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
   const [showChannelForm, setShowChannelForm] = useState(false);
   const [chNumber, setChNumber] = useState<string>('1');
   const [streamTestState, setStreamTestState] = useState<{
-    status: 'idle' | 'testing' | 'ok' | 'error';
+    status: 'idle' | 'testing' | 'ok' | 'warn' | 'error';
     message: string;
   }>({ status: 'idle', message: '' });
   const [chName, setChName] = useState('');
@@ -350,6 +350,60 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
     setShowChannelForm(true);
   };
 
+  const getStreamTestCounterpart = (rawUrl: string): string | null => {
+    try {
+      const parsed = new URL(rawUrl);
+      const p = parsed.pathname.replace(/\/{2,}/g, '/');
+      if (/^\/live\/[^/]+\/[^/]+\/\d+\.m3u8$/i.test(p)) {
+        parsed.pathname = p.replace(/\.m3u8$/i, '.ts');
+        return parsed.href;
+      }
+      const liveMatch = p.match(/^\/live\/([^/]+)\/([^/]+)\/(\d+)(?:\.ts)?$/i);
+      if (liveMatch) {
+        parsed.pathname = `/live/${liveMatch[1]}/${liveMatch[2]}/${liveMatch[3]}.m3u8`;
+        return parsed.href;
+      }
+      const rootMatch = p.match(/^\/([^/]+)\/([^/]+)\/(\d+)(?:\.ts)?$/i);
+      if (rootMatch) {
+        const lower = rootMatch[1].toLowerCase();
+        if (lower !== 'movie' && lower !== 'series' && lower !== 'timeshift' && lower !== 'live') {
+          parsed.pathname = `/live/${rootMatch[1]}/${rootMatch[2]}/${rootMatch[3]}.m3u8`;
+          return parsed.href;
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const probeStreamViaProxy = async (targetUrl: string): Promise<{ ok: boolean; status: number; format: string }> => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 11000);
+    try {
+      const resp = await fetch(`/api/stream-proxy?url=${encodeURIComponent(targetUrl)}`, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+      void resp.body?.cancel().catch(() => {});
+      const format = ctype.includes('mpegurl') || targetUrl.toLowerCase().includes('.m3u8')
+        ? 'HLS (.m3u8)'
+        : ctype.includes('mp2t') || targetUrl.toLowerCase().endsWith('.ts')
+          ? 'MPEG-TS (.ts)'
+          : ctype.includes('mp4') || targetUrl.toLowerCase().endsWith('.mp4')
+            ? 'MP4'
+            : ctype.includes('webm')
+              ? 'WebM'
+              : ctype.includes('audio')
+                ? 'Audio Stream'
+                : 'Stream';
+      return { ok: resp.ok, status: resp.status, format };
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  };
+
   const handleTestStreamUrl = async () => {
     const cleaned = cleanStreamUrlInput(chStreamUrl);
     if (!/^https?:\/\/.+/i.test(cleaned)) {
@@ -362,41 +416,44 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
     setChStreamUrl(cleaned);
     setStreamTestState({ status: 'testing', message: 'خەریکی تاقیکردنەوەی پەخشە...' });
     try {
-      const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 7000);
-      const resp = await fetch(`/api/stream-proxy?url=${encodeURIComponent(cleaned)}`, {
-        method: 'GET',
-        signal: controller.signal,
-      });
-      window.clearTimeout(timeout);
-      if (!resp.ok) {
+      const first = await probeStreamViaProxy(cleaned);
+      if (first.ok) {
         setStreamTestState({
-          status: 'error',
-          message: `پەخش وەڵامی نەدایەوە (کۆدی ${resp.status}). ئەگەر لینکەکە لەسەر تیڤی کاردەکات، هەر دەتوانیت پاشەکەوتی بکەیت.`,
+          status: 'ok',
+          message: `پەخش چالاکە و خوێندرایەوە ✓ (${first.format})`,
         });
         return;
       }
-      const ctype = (resp.headers.get('content-type') || '').toLowerCase();
-      void resp.body?.cancel().catch(() => {});
-      const formatLabel = ctype.includes('mpegurl') || cleaned.toLowerCase().includes('.m3u8')
-        ? 'HLS (.m3u8)'
-        : ctype.includes('mp2t') || cleaned.toLowerCase().endsWith('.ts')
-          ? 'MPEG-TS (.ts)'
-          : ctype.includes('mp4') || cleaned.toLowerCase().endsWith('.mp4')
-            ? 'MP4'
-            : ctype.includes('webm')
-              ? 'WebM'
-              : ctype.includes('audio')
-                ? 'Audio Stream'
-                : 'Stream';
+
+      // If the exact URL failed, automatically test its Xtream .m3u8 / .ts twin before alerting the user
+      const counterpart = getStreamTestCounterpart(cleaned);
+      if (counterpart && counterpart !== cleaned) {
+        const second = await probeStreamViaProxy(counterpart).catch(() => null);
+        if (second?.ok) {
+          setStreamTestState({
+            status: 'ok',
+            message: `پەخش چالاکە ✓ بە شێوەی (${second.format}) لەسەر تیڤی و مۆبایل کاردەکات.`,
+          });
+          return;
+        }
+      }
+
+      if (first.status === 403 || first.status === 429 || first.status === 502 || first.status === 504) {
+        setStreamTestState({
+          status: 'warn',
+          message: `سێرڤەری هەور کاتیان سنووردار کراوە (کۆدی ${first.status})، بەڵام ئەگەر لینکەکە کاردەکات دەتوانیت پاشەکەوتی بکەیت و لەسەر تیڤی ڕاستەوخۆ کاردەکات.`,
+        });
+        return;
+      }
+
       setStreamTestState({
-        status: 'ok',
-        message: `پەخش چالاکە و خوێندرایەوە ✓ (${formatLabel})`,
+        status: 'error',
+        message: `پەخش وەڵامی نەدایەوە (کۆدی ${first.status}). ئەگەر لینکەکە لەسەر تیڤی کاردەکات، هەر دەتوانیت پاشەکەوتی بکەیت.`,
       });
     } catch {
       setStreamTestState({
-        status: 'error',
-        message: 'نەتوانرا لە سێرڤەرەوە تاقی بکرێتەوە (کاتی تەواوبوو یان هێڵ داخراوە). دەتوانیت پاشەکەوتی بکەیت و لەسەر تیڤی بیبینیت.',
+        status: 'warn',
+        message: 'کاتی تاقیکردنەوە لە سێرڤەری هەور تەواو بوو، بەڵام ئەگەر لینکەکە چالاکە دەتوانیت پاشەکەوتی بکەیت و ڕاستەوخۆ لەسەر تیڤی کاردەکات.',
       });
     }
   };
@@ -1473,9 +1530,11 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
                     className={`text-xs leading-relaxed ${
                       streamTestState.status === 'ok'
                         ? 'text-[#4ADE80]'
-                        : streamTestState.status === 'error'
+                        : streamTestState.status === 'warn'
                           ? 'text-[#FCD34D]'
-                          : 'text-[#A1A1AA]'
+                          : streamTestState.status === 'error'
+                            ? 'text-[#FCA5A5]'
+                            : 'text-[#A1A1AA]'
                     }`}
                   >
                     {streamTestState.message}
