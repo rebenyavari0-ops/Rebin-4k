@@ -58,18 +58,38 @@ function getUaString(profile: UaProfile): string {
 function getVariantCodecTier(infLine: string): number {
   const codecsMatch = infLine.match(/(?:^|,)CODECS=(?:"([^"]*)"|([^,\s]*))/i);
   const nameMatch = infLine.match(/(?:^|,)(?:NAME|VIDEO)=(?:"([^"]*)"|([^,\s]*))/i);
+  const resMatch = infLine.match(/RESOLUTION=\s*(\d+)x(\d+)/i);
+  const width = resMatch ? Number(resMatch[1]) : 0;
+  const height = resMatch ? Number(resMatch[2]) : 0;
   const codecText = `${codecsMatch?.[1] || codecsMatch?.[2] || ''} ${nameMatch?.[1] || nameMatch?.[2] || ''}`.toLowerCase();
 
-  // Tier 2: Non-HEVC (H.264/AVC or unspecified) — safest across Android TV WebView, iOS Safari, and desktop browsers
-  if (!codecText || !/\b(hvc1|hev1|hevc|h\.?265)\b/i.test(codecText)) {
-    return 2;
+  const hasHardVideoCodec =
+    /(?:^|[^a-z0-9])(hev1|hevc|h\.?265|x265|dvh1|dvhe|av01|vp09|vp9)(?:$|[^a-z0-9])/i.test(codecText);
+  const hasHvc1 = /(?:^|[^a-z0-9])hvc1(?:$|[^a-z0-9])/i.test(codecText);
+  const hasH264 = /(?:^|[^a-z0-9])(avc1|avc3|h\.?264|x264)(?:$|[^a-z0-9])/i.test(codecText);
+  const isUntaggedUhd =
+    width >= 3840 ||
+    height >= 2160 ||
+    /(?:^|[^a-z0-9])(4k|uhd|2160p?)(?:$|[^a-z0-9])/i.test(codecText);
+
+  // Tier 0: hev1 / generic HEVC / Dolby Vision / AV1 / VP9 — frequently plays audio-only on TV WebView & iOS
+  if (hasHardVideoCodec) {
+    return 0;
   }
-  // Tier 1: HEVC hvc1 — natively supported by Apple iOS/macOS Safari and newer Android TVs
-  if (/\bhvc1\b/i.test(codecText) && !/\bhev1\b/i.test(codecText)) {
+  // Tier 1: hvc1 (no hev1) OR untagged 4K/UHD (often HEVC 10-bit without CODECS attribute on IPTV panels)
+  if (hasHvc1) {
     return 1;
   }
-  // Tier 0: HEVC hev1 / generic H.265 — often plays audio-only on iOS Safari and WebView MSE
-  return 0;
+  // Tier 3: Explicit H.264/AVC — universally decodes video+audio on Android TV WebView, iPhone, and desktop
+  if (hasH264) {
+    return 3;
+  }
+  // Tier 1 for untagged 4K/UHD so explicit/untagged 1080p/720p H.264 takes priority when available
+  if (isUntaggedUhd) {
+    return 1;
+  }
+  // Tier 2: Unspecified codec below 4K
+  return 2;
 }
 
 function scoreStreamVariant(infLine: string): { tier: number; quality: number } {
@@ -179,6 +199,7 @@ export async function handleStreamProxyRequest(
   const { method = 'GET', rangeHeader, allowAllVariants = false, onClose, res } = options;
   const cacheKey = allowAllVariants ? `${rawUrl}|all` : rawUrl;
   const lockTopVariant = !allowAllVariants;
+  res.setHeader('X-Rebin-Proxy', '1');
 
   try {
     if (method === 'GET' && !rangeHeader) {
