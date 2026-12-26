@@ -1149,7 +1149,7 @@ export function VideoPlayer({
         if (!settled && video.readyState < 2) {
           advanceMpegTsFallback();
         }
-      }, 4500);
+      }, 5500);
 
       const handleReady = () => {
         if (!effectActive) return;
@@ -1647,11 +1647,11 @@ export function VideoPlayer({
       // 1. Try hls.js once if we did NOT already hand off from hls.js due to HEVC
       //    (works for direct AND proxied HTTP streams, and on iOS 17.1+ ManagedMediaSource too!)
       if (!hevcNativeHandOff && Hls.isSupported() && !isDirectVideoExt) {
-        if (!needsMixedContentProxy && !triedHlsDirect) {
+        if ((!needsMixedContentProxy || isAndroidTvWebView) && !triedHlsDirect) {
           updateChannelFlags(() => ({
             forceNative: false,
             forceHls: true,
-            bypassProxy: false,
+            bypassProxy: isAndroidTvWebView,
             useProxy: false,
             triedHlsDirect: true,
             triedNativeDirect: nextTriedDirect,
@@ -1700,6 +1700,7 @@ export function VideoPlayer({
       if (!disableXtreamHls && xtreamHlsCandidate) {
         updateChannelFlags(() => ({
           disableXtreamHls: true,
+          allowAllVariants: false,
           forceNative: isIosDevice,
           forceHls: false,
           forceMpegTs: canUseMpegTs && !isIosDevice,
@@ -1726,18 +1727,20 @@ export function VideoPlayer({
       }
       failWithError(
         needsMixedContentProxy
-          ? 'ئەم کەناڵەی HTTP لە سەرچاوەکەوە لەکارکەوتووە یان پێویستی بە پرۆکسی سێرڤەرە.'
+          ? isAndroidTvWebView
+            ? 'نەتوانرا پەیوەندی بەم کەناڵە HTTPـەوە ببەسترێت (ڕەنگە سەرچاوەکە وەڵام نەداتەوە یان سێرڤەری کەناڵەکە هێڵەکەی سنووردار کردبێت). دەتوانیت هەوڵبدەیتەوە یان پەخشی ڕاستەوخۆ تاقی بکەیتەوە.'
+            : 'نەتوانرا پەیوەندی بەم کەناڵە HTTPـەوە ببەسترێت. سەرچاوەی کەناڵەکە وەڵام ناداتەوە یان ڕێگە بە سێرڤەری پرۆکسی نادات.'
           : `ئەم فۆرماتە یان بەستەرە ${deviceLabel} کارناکات.`
       );
     };
 
-    // Fast startup watchdog: Android TV switches quickly to fallback if native HLS isn't accepted
+    // Startup watchdog: allow cold new IPTV channels ~5.8s to wake up before switching fallback modes
     let watchdogTimer = window.setTimeout(() => {
       if (!effectActive) return;
       if (!settled && video.readyState < 2) {
         advanceNativeFallback(false);
       }
-    }, isAndroidTvWebView ? 3800 : 4800);
+    }, isAndroidTvWebView ? 5800 : 5200);
 
     const handleReady = () => {
       if (!effectActive) return;
@@ -2231,8 +2234,8 @@ export function VideoPlayer({
                 }
                 updateChannelFlags(() => ({
                   useProxy: false,
-                  bypassProxy: false,
-                  forceNative: isIosDevice,
+                  bypassProxy: isAndroidTvWebView,
+                  forceNative: isIosDevice || isAndroidTvWebView,
                   forceHls: false,
                   forceMpegTs: false,
                   hevcNativeHandOff: false,

@@ -1,5 +1,5 @@
 import type { ServerResponse } from 'node:http';
-import { safeFetchPublic } from './security.ts';
+import { safeFetchPublic, validateStreamUrlSyntax } from './security.ts';
 
 const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024;
 const PLAYLIST_CACHE_TTL_MS = 4000;
@@ -214,35 +214,36 @@ export async function handleStreamProxyRequest(
       ...(rangeHeader ? { Range: rangeHeader } : {}),
     });
 
+    if (!validateStreamUrlSyntax(rawUrl)) {
+      res.statusCode = 400;
+      res.end('Invalid stream URL');
+      return;
+    }
+
     let fetched: { response: globalThis.Response; finalUrl: URL } | null = null;
     try {
       fetched = await safeFetchPublic(rawUrl, {
         headers: buildHeaders(candidates[0], requestOrigin),
-        timeoutMs: 3500,
+        timeoutMs: 5500,
       });
     } catch {
       fetched = null;
-    }
-
-    if (!fetched) {
-      res.statusCode = 504;
-      res.end('Upstream timeout or invalid URL');
-      return;
     }
 
     const shouldRetryStatus = (status: number) =>
       status === 400 ||
       status === 401 ||
       status === 403 ||
+      status === 404 ||
       status === 405 ||
       status === 406 ||
       status === 429;
 
-    if (fetched.response.ok || fetched.response.status === 206) {
+    if (fetched && (fetched.response.ok || fetched.response.status === 206)) {
       if (requestHost) rememberHostUa(requestHost, candidates[0]);
       rememberHostUa(fetched.finalUrl.host.toLowerCase(), candidates[0]);
-    } else if (shouldRetryStatus(fetched.response.status)) {
-      const origin = buildUpstreamOrigin(fetched.finalUrl.href) || requestOrigin;
+    } else if (!fetched || shouldRetryStatus(fetched.response.status)) {
+      const origin = (fetched ? buildUpstreamOrigin(fetched.finalUrl.href) : undefined) || requestOrigin;
       const fallbackProfiles = candidates.slice(1);
       const raceControllers = fallbackProfiles.map(() => new AbortController());
       let won = false;
@@ -251,7 +252,7 @@ export async function handleStreamProxyRequest(
         fallbackProfiles.map(async (profile, idx) => {
           const attempt = await safeFetchPublic(rawUrl, {
             headers: buildHeaders(profile, origin),
-            timeoutMs: 3200,
+            timeoutMs: 5000,
             signal: raceControllers[idx].signal,
           });
           if (!attempt || (!attempt.response.ok && attempt.response.status !== 206)) {
@@ -271,11 +272,17 @@ export async function handleStreamProxyRequest(
       ).catch(() => null);
 
       if (winner) {
-        await fetched.response.body?.cancel().catch(() => {});
+        await fetched?.response.body?.cancel().catch(() => {});
         fetched = winner.attempt;
         if (requestHost) rememberHostUa(requestHost, winner.profile);
         rememberHostUa(winner.attempt.finalUrl.host.toLowerCase(), winner.profile);
       }
+    }
+
+    if (!fetched) {
+      res.statusCode = 504;
+      res.end('Upstream timeout or unreachable');
+      return;
     }
 
     const { response: upstream, finalUrl: safeUrl } = fetched;

@@ -197,32 +197,51 @@ export async function safeFetchPublic(
   options: { headers?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<{ response: globalThis.Response; finalUrl: URL } | null> {
   let currentRaw = rawUrl;
-  const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? 15000);
-  const combinedSignal = options.signal
-    ? AbortSignal.any([options.signal, timeoutSignal])
-    : timeoutSignal;
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? 15000;
+  const timer = setTimeout(() => {
+    controller.abort(new Error('Upstream timeout'));
+  }, timeoutMs);
 
-  for (let hop = 0; hop < 6; hop++) {
-    const safeUrl = await validatePublicOutboundUrl(currentRaw);
-    if (!safeUrl) return null;
-
-    const resp = await fetch(safeUrl.href, {
-      headers: options.headers,
-      redirect: 'manual',
-      signal: combinedSignal,
-    });
-
-    if (resp.status >= 300 && resp.status < 400) {
-      const location = resp.headers.get('location');
-      await resp.body?.cancel().catch(() => {});
-      if (!location) return null;
-      currentRaw = new URL(location, safeUrl.href).href;
-      continue;
+  const onExternalAbort = () => {
+    controller.abort(options.signal?.reason ?? new Error('Aborted'));
+  };
+  if (options.signal) {
+    if (options.signal.aborted) {
+      clearTimeout(timer);
+      return null;
     }
-
-    return { response: resp, finalUrl: safeUrl };
+    options.signal.addEventListener('abort', onExternalAbort, { once: true });
   }
-  return null;
+
+  try {
+    for (let hop = 0; hop < 6; hop++) {
+      const safeUrl = await validatePublicOutboundUrl(currentRaw);
+      if (!safeUrl) return null;
+
+      const resp = await fetch(safeUrl.href, {
+        headers: options.headers,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+
+      if (resp.status >= 300 && resp.status < 400) {
+        const location = resp.headers.get('location');
+        await resp.body?.cancel().catch(() => {});
+        if (!location) return null;
+        currentRaw = new URL(location, safeUrl.href).href;
+        continue;
+      }
+
+      return { response: resp, finalUrl: safeUrl };
+    }
+    return null;
+  } finally {
+    clearTimeout(timer);
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 }
 
 export function detectImageExtension(buffer: Buffer, mimeType?: string): 'png' | 'jpg' | 'webp' | 'gif' | null {
