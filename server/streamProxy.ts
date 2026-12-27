@@ -244,7 +244,7 @@ export async function handleStreamProxyRequest(
     try {
       fetched = await safeFetchPublic(rawUrl, {
         headers: buildHeaders(candidates[0], requestOrigin),
-        timeoutMs: 5500,
+        timeoutMs: 2600,
       });
     } catch {
       fetched = null;
@@ -272,7 +272,7 @@ export async function handleStreamProxyRequest(
         fallbackProfiles.map(async (profile, idx) => {
           const attempt = await safeFetchPublic(rawUrl, {
             headers: buildHeaders(profile, origin),
-            timeoutMs: 5000,
+            timeoutMs: 3600,
             signal: raceControllers[idx].signal,
           });
           if (!attempt || (!attempt.response.ok && attempt.response.status !== 206)) {
@@ -353,7 +353,10 @@ export async function handleStreamProxyRequest(
       }
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader(
+        'Cache-Control',
+        hasPerRequestToken ? 'no-cache' : 'public, max-age=0, s-maxage=2, stale-while-revalidate=4'
+      );
       res.end(rewritten);
       return;
     }
@@ -414,7 +417,10 @@ export async function handleStreamProxyRequest(
       }
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader(
+        'Cache-Control',
+        hasPerRequestToken ? 'no-cache' : 'public, max-age=0, s-maxage=2, stale-while-revalidate=4'
+      );
       res.end(rewritten);
       return;
     }
