@@ -71,25 +71,24 @@ function getVariantCodecTier(infLine: string): number {
     width >= 3840 ||
     height >= 2160 ||
     /(?:^|[^a-z0-9])(4k|uhd|2160p?)(?:$|[^a-z0-9])/i.test(codecText);
+  const hasExplicitRes = width > 0 || height > 0;
+  const isFhdOrHigher = width >= 1920 || height >= 1080;
+  const isHdOrHigher = width >= 1280 || height >= 720;
 
-  // Tier 0: hev1 / generic HEVC / Dolby Vision / AV1 / VP9 — frequently plays audio-only on TV WebView & iOS
-  if (hasHardVideoCodec) {
-    return 0;
-  }
-  // Tier 1: hvc1 (no hev1) OR untagged 4K/UHD (often HEVC 10-bit without CODECS attribute on IPTV panels)
-  if (hasHvc1) {
-    return 1;
-  }
-  // Tier 3: Explicit H.264/AVC — universally decodes video+audio on Android TV WebView, iPhone, and desktop
-  if (hasH264) {
-    return 3;
-  }
-  // Tier 1 for untagged 4K/UHD so explicit/untagged 1080p/720p H.264 takes priority when available
-  if (isUntaggedUhd) {
-    return 1;
-  }
-  // Tier 2: Unspecified codec below 4K
-  return 2;
+  // Tier 0: Low SD (<720p) — never override any crisp HD/FHD/4K variant
+  if (hasExplicitRes && !isHdOrHigher) return 0;
+  // Tier 6: Explicit H.264/AVC at 1080p/4K — sharpest universal picture+sound
+  if (!hasHardVideoCodec && hasH264 && isFhdOrHigher) return 6;
+  // Tier 5: Untagged 1080p — never downgrade crisp Full HD to 720p or SD
+  if (!hasHardVideoCodec && !hasHvc1 && !isUntaggedUhd && isFhdOrHigher) return 5;
+  // Tier 4: hvc1 1080p+/4K OR untagged 4K/UHD
+  if (!hasHardVideoCodec && (hasHvc1 || isUntaggedUhd) && (isFhdOrHigher || isUntaggedUhd)) return 4;
+  // Tier 3: Explicit H.264/AVC at 720p or unknown resolution
+  if (!hasHardVideoCodec && hasH264) return 3;
+  // Tier 2: Untagged or hvc1 at 720p
+  if (!hasHardVideoCodec && isHdOrHigher) return 2;
+  // Tier 1: Unknown-res untagged OR hev1/generic HEVC/Dolby Vision/AV1/VP9
+  return 1;
 }
 
 function scoreStreamVariant(infLine: string): { tier: number; quality: number } {

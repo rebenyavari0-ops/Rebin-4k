@@ -118,7 +118,7 @@ type PlaybackModeCacheEntry =
   | 'mpegts-direct'
   | 'mpegts-proxy';
 
-const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v8';
+const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v9';
 const MODE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MODE_CACHE_MAX_ENTRIES = 160;
 
@@ -136,12 +136,17 @@ function getCodecCompatibilityTier(codecText: string, width = 0, height = 0): nu
     width >= 3840 ||
     height >= 2160 ||
     /(?:^|[^a-z0-9])(4k|uhd|2160p?)(?:$|[^a-z0-9])/i.test(lower);
+  const hasExplicitRes = width > 0 || height > 0;
+  const isFhdOrHigher = width >= 1920 || height >= 1080;
+  const isHdOrHigher = width >= 1280 || height >= 720;
 
-  if (hasHardVideoCodec) return 0;
-  if (hasHvc1) return 1;
-  if (hasH264) return 3;
-  if (isUntaggedUhd) return 1;
-  return 2;
+  if (hasExplicitRes && !isHdOrHigher) return 0;
+  if (!hasHardVideoCodec && hasH264 && isFhdOrHigher) return 6;
+  if (!hasHardVideoCodec && !hasHvc1 && !isUntaggedUhd && isFhdOrHigher) return 5;
+  if (!hasHardVideoCodec && (hasHvc1 || isUntaggedUhd) && (isFhdOrHigher || isUntaggedUhd)) return 4;
+  if (!hasHardVideoCodec && hasH264) return 3;
+  if (!hasHardVideoCodec && isHdOrHigher) return 2;
+  return 1;
 }
 
 function hasDecodedVideoFrame(video: HTMLVideoElement): boolean {
@@ -476,6 +481,13 @@ export function VideoPlayer({
     Boolean(originalStreamUrl) &&
     !originalStreamUrl.toLowerCase().includes('/api/stream-proxy');
 
+  const isRawOnlyMpegTsOnTv =
+    isAndroidTvWebView &&
+    !cachedMode &&
+    Boolean(originalStreamUrl) &&
+    !toXtreamHlsUrl(originalStreamUrl) &&
+    isLikelyMpegTsUrl(originalStreamUrl);
+
   const defaultFlags = {
     id: activeChannelId,
     useProxy:
@@ -487,14 +499,21 @@ export function VideoPlayer({
       cachedMode === 'native-direct' ||
       cachedMode === 'mpegts-direct' ||
       cachedMode === 'hls-direct',
-    // Android TV WebView plays direct hardware HLS (<video src>) with NO CORS, NO Vercel hop,
-    // and FULL hardware H.264 + H.265/HEVC MediaCodec decoding — dramatically faster and fixes audio-only!
+    // On Android TV WebView, start with locked hls.js directly (NO blurry native ABR, NO Vercel hop)
+    // so every multi-variant channel starts razor-sharp at 4K/1080p and never drops to ugly SD.
+    // Pure HEVC channels hand off to native hardware MediaCodec immediately in MANIFEST_PARSED.
     forceNative:
       cachedMode === 'native-direct' ||
       cachedMode === 'native-proxy' ||
-      (!cachedMode && (isIosDevice || isAndroidTvWebView)),
-    forceHls: cachedMode === 'hls-direct' || cachedMode === 'hls-proxy',
-    forceMpegTs: cachedMode === 'mpegts-direct' || cachedMode === 'mpegts-proxy',
+      (!cachedMode && isIosDevice),
+    forceHls:
+      cachedMode === 'hls-direct' ||
+      cachedMode === 'hls-proxy' ||
+      (!cachedMode && isAndroidTvWebView && !isRawOnlyMpegTsOnTv),
+    forceMpegTs:
+      cachedMode === 'mpegts-direct' ||
+      cachedMode === 'mpegts-proxy' ||
+      isRawOnlyMpegTsOnTv,
     hevcNativeHandOff: false,
     disableXtreamHls: cachedRaw,
     allowAllVariants: false,
@@ -1289,6 +1308,7 @@ export function VideoPlayer({
         startLevel: -1,
         startFragPrefetch: true,
         capLevelToPlayerSize: false,
+        capLevelOnFPSDrop: false,
         abrEwmaDefaultEstimate: 50_000_000,
         abrBandWidthFactor: 0.99,
         abrBandWidthUpFactor: 0.99,
@@ -2311,9 +2331,9 @@ export function VideoPlayer({
                 updateChannelFlags(() => ({
                   useProxy: false,
                   bypassProxy: isAndroidTvWebView,
-                  forceNative: isIosDevice || isAndroidTvWebView,
-                  forceHls: false,
-                  forceMpegTs: false,
+                  forceNative: isIosDevice,
+                  forceHls: isAndroidTvWebView && !isRawOnlyMpegTsOnTv,
+                  forceMpegTs: isRawOnlyMpegTsOnTv,
                   hevcNativeHandOff: false,
                   disableXtreamHls: false,
                   allowAllVariants: false,
