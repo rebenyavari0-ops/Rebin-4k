@@ -118,7 +118,7 @@ type PlaybackModeCacheEntry =
   | 'mpegts-direct'
   | 'mpegts-proxy';
 
-const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v9';
+const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v10';
 const MODE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MODE_CACHE_MAX_ENTRIES = 160;
 
@@ -1043,8 +1043,21 @@ export function VideoPlayer({
     };
 
     const tryNativeFallback = (isHevc = false): boolean => {
-      // On Android TV WebView, try direct native <video src="..."> first so Android's
-      // hardware MediaCodec decodes HEVC/H.265/1080p50 directly from the TV's own IP.
+      // On Android TV WebView, try proxied native <video> first so the server proxy strips out
+      // lower-quality variants and Android's built-in ABR cannot downgrade quality by speed.
+      // Fall back to direct native <video> only if the proxy fails (e.g. datacenter IP block).
+      if (isAndroidTvWebView && canPlayNativeHls && !triedNativeProxy) {
+        updateChannelFlags(() => ({
+          forceNative: true,
+          forceHls: false,
+          forceMpegTs: false,
+          hevcNativeHandOff: isHevc,
+          bypassProxy: false,
+          useProxy: true,
+          triedNativeProxy: true,
+        }));
+        return true;
+      }
       if (isAndroidTvWebView && !triedNativeDirect) {
         updateChannelFlags(() => ({
           forceNative: true,
@@ -1306,10 +1319,12 @@ export function VideoPlayer({
         liveSyncDurationCount: 2,
         liveMaxLatencyDurationCount: 8,
         startLevel: -1,
+        testBandwidth: false,
         startFragPrefetch: true,
         capLevelToPlayerSize: false,
         capLevelOnFPSDrop: false,
-        abrEwmaDefaultEstimate: 50_000_000,
+        abrEwmaDefaultEstimate: 100_000_000,
+        abrEwmaDefaultEstimateMax: 100_000_000,
         abrBandWidthFactor: 0.99,
         abrBandWidthUpFactor: 0.99,
         abrEwmaFastLive: 3.0,
@@ -1386,7 +1401,7 @@ export function VideoPlayer({
         if (nextBest < 0) return false;
         const nextBitrate = hls.levels[nextBest]?.bitrate || 0;
         lockedLevelIdx = nextBest;
-        hls.autoLevelCapping = nextBest;
+        hls.autoLevelCapping = -1;
         hls.currentLevel = nextBest;
         hls.loadLevel = nextBest;
         hls.nextLevel = nextBest;
@@ -1419,7 +1434,7 @@ export function VideoPlayer({
             lockedLevelIdx = chosenIdx;
             // Pin strictly BEFORE startLoad so quality NEVER starts blurry or drops down mid-stream
             hls.startLevel = chosenIdx;
-            hls.autoLevelCapping = chosenIdx;
+            hls.autoLevelCapping = -1;
             hls.currentLevel = chosenIdx;
             hls.loadLevel = chosenIdx;
             hls.nextLevel = chosenIdx;
@@ -2363,8 +2378,8 @@ export function VideoPlayer({
                   }
                   if (effectiveProxy) {
                     updateChannelFlags(() => ({
-                      forceNative: isAndroidTvWebView || isIosDevice,
-                      forceHls: !(isAndroidTvWebView || isIosDevice),
+                      forceNative: isIosDevice,
+                      forceHls: !isIosDevice,
                       forceMpegTs: false,
                       bypassProxy: isAndroidTvWebView,
                       useProxy: false,
@@ -2498,8 +2513,8 @@ export function VideoPlayer({
                 if (effectiveProxy) {
                   if (isAndroidTvWebView) {
                     updateChannelFlags(() => ({
-                      forceNative: true,
-                      forceHls: false,
+                      forceNative: false,
+                      forceHls: true,
                       bypassProxy: true,
                       useProxy: false,
                       triedHlsDirect: true,
