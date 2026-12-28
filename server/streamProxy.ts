@@ -206,7 +206,7 @@ export async function handleStreamProxyRequest(
       if (cached !== null) {
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=2, stale-while-revalidate=4');
         res.end(cached);
         return;
       }

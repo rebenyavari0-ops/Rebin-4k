@@ -183,6 +183,56 @@ function browserMseSupportsHevc(codecHint?: string): boolean {
 }
 
 type ModeCacheRecord = { mode: PlaybackModeCacheEntry; raw?: boolean; ts: number };
+type HostCacheRecord = { useProxy: boolean; raw?: boolean; ts: number };
+
+const HOST_CACHE_STORAGE_KEY = 'rebin4k_host_cache_v1';
+const HOST_CACHE_MAX_ENTRIES = 120;
+
+function getStreamHostKey(rawUrl: string): string {
+  try {
+    if (!rawUrl || rawUrl.toLowerCase().includes('/api/stream-proxy')) return '';
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function readPersistedHostCache(): Map<string, HostCacheRecord> {
+  const map = new Map<string, HostCacheRecord>();
+  if (typeof window === 'undefined') return map;
+  try {
+    const raw = window.localStorage.getItem(HOST_CACHE_STORAGE_KEY);
+    if (!raw) return map;
+    const parsed = JSON.parse(raw) as Record<string, { useProxy?: boolean; raw?: boolean; ts?: number }>;
+    const now = Date.now();
+    for (const [key, val] of Object.entries(parsed)) {
+      if (val && typeof val.useProxy === 'boolean' && typeof val.ts === 'number' && now - val.ts < MODE_CACHE_TTL_MS) {
+        map.set(key, { useProxy: val.useProxy, raw: Boolean(val.raw), ts: val.ts });
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return map;
+}
+
+function writePersistedHostCache(map: Map<string, HostCacheRecord>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const entries = Array.from(map.entries())
+      .sort((a, b) => b[1].ts - a[1].ts)
+      .slice(0, HOST_CACHE_MAX_ENTRIES);
+    const obj: Record<string, HostCacheRecord> = {};
+    for (const [k, v] of entries) {
+      obj[k] = v;
+    }
+    window.localStorage.setItem(HOST_CACHE_STORAGE_KEY, JSON.stringify(obj));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readPersistedModeCache(): Map<string, ModeCacheRecord> {
   const map = new Map<string, ModeCacheRecord>();
@@ -400,10 +450,15 @@ export function VideoPlayer({
     (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 
-  // Remember the fastest working playback mode per channel across reloads so zapping back is instant
+  // Remember the fastest working playback mode per channel and transport hints per server host
+  // so existing AND newly added Sport channels from the same provider skip wasted retries.
   const channelModeCacheRef = useRef<Map<string, ModeCacheRecord> | null>(null);
   if (channelModeCacheRef.current === null) {
     channelModeCacheRef.current = readPersistedModeCache();
+  }
+  const hostModeCacheRef = useRef<Map<string, HostCacheRecord> | null>(null);
+  if (hostModeCacheRef.current === null) {
+    hostModeCacheRef.current = readPersistedHostCache();
   }
 
   const isMobileDevice =
@@ -471,13 +526,18 @@ export function VideoPlayer({
   latestChannelIdRef.current = activeChannelId;
   const originalStreamUrl = channel?.stream_url?.trim() || '';
   const modeCacheKey = activeChannelId && originalStreamUrl ? `${activeChannelId}|${originalStreamUrl}` : '';
+  const hostCacheKey = getStreamHostKey(originalStreamUrl);
   const cachedEntry = modeCacheKey ? channelModeCacheRef.current?.get(modeCacheKey) : undefined;
+  const cachedHost = !cachedEntry && hostCacheKey ? hostModeCacheRef.current?.get(hostCacheKey) : undefined;
   const cachedMode = cachedEntry?.mode;
-  const cachedRaw = Boolean(cachedEntry?.raw);
+  const cachedRaw = cachedEntry ? Boolean(cachedEntry.raw) : Boolean(cachedHost?.raw);
+  const hostPrefersProxy = Boolean(cachedHost?.useProxy);
+  const hostPrefersDirect = cachedHost ? !cachedHost.useProxy : false;
 
   const preferDirectOnTv =
     isAndroidTvWebView &&
     !cachedMode &&
+    !hostPrefersProxy &&
     Boolean(originalStreamUrl) &&
     !originalStreamUrl.toLowerCase().includes('/api/stream-proxy');
 
@@ -485,7 +545,7 @@ export function VideoPlayer({
     isAndroidTvWebView &&
     !cachedMode &&
     Boolean(originalStreamUrl) &&
-    !toXtreamHlsUrl(originalStreamUrl) &&
+    (cachedRaw || !toXtreamHlsUrl(originalStreamUrl)) &&
     isLikelyMpegTsUrl(originalStreamUrl);
 
   const defaultFlags = {
@@ -493,9 +553,11 @@ export function VideoPlayer({
     useProxy:
       cachedMode === 'native-proxy' ||
       cachedMode === 'hls-proxy' ||
-      cachedMode === 'mpegts-proxy',
+      cachedMode === 'mpegts-proxy' ||
+      (!cachedMode && hostPrefersProxy),
     bypassProxy:
       preferDirectOnTv ||
+      hostPrefersDirect && isAndroidTvWebView ||
       cachedMode === 'native-direct' ||
       cachedMode === 'mpegts-direct' ||
       cachedMode === 'hls-direct',
@@ -517,7 +579,10 @@ export function VideoPlayer({
     hevcNativeHandOff: false,
     disableXtreamHls: cachedRaw,
     allowAllVariants: false,
-    triedProxy: cachedMode === 'hls-proxy' || cachedMode === 'mpegts-proxy',
+    triedProxy:
+      cachedMode === 'hls-proxy' ||
+      cachedMode === 'mpegts-proxy' ||
+      (!cachedMode && hostPrefersProxy),
     triedHlsDirect: cachedMode === 'hls-direct',
     triedHlsProxy: cachedMode === 'hls-proxy',
     triedMpegTsDirect: cachedMode === 'mpegts-direct',
@@ -973,6 +1038,18 @@ export function VideoPlayer({
         ts: Date.now(),
       });
       writePersistedModeCache(channelModeCacheRef.current);
+      // Also record server-level transport rule (proxy vs direct, raw vs Xtream HLS) so
+      // other existing and newly added channels from this same provider open on try #1.
+      if (hostCacheKey && hostModeCacheRef.current) {
+        const usedProxy =
+          mode === 'hls-proxy' || mode === 'mpegts-proxy' || mode === 'native-proxy';
+        hostModeCacheRef.current.set(hostCacheKey, {
+          useProxy: usedProxy,
+          raw: disableXtreamHls || undefined,
+          ts: Date.now(),
+        });
+        writePersistedHostCache(hostModeCacheRef.current);
+      }
     };
 
     const buildErrorMessage = (statusCode?: number, proxyHeaderPresent?: boolean): string => {
@@ -1116,7 +1193,7 @@ export function VideoPlayer({
         {
           enableWorker: false,
           enableStashBuffer: true,
-          stashInitialSize: isAndroidTvWebView ? 64 * 1024 : 96 * 1024,
+          stashInitialSize: isAndroidTvWebView ? 48 * 1024 : 96 * 1024,
           lazyLoad: false,
           liveBufferLatencyChasing: false,
           autoCleanupSourceBuffer: true,
@@ -1334,10 +1411,10 @@ export function VideoPlayer({
         maxBufferSize: isAndroidTvWebView ? 20 * 1000 * 1000 : 60 * 1000 * 1000,
         backBufferLength: isAndroidTvWebView ? 4 : 10,
         maxBufferHole: 0.5,
-        manifestLoadingTimeOut: effectiveProxy ? 4500 : 2000,
+        manifestLoadingTimeOut: effectiveProxy ? 4500 : 1600,
         manifestLoadingMaxRetry: 0,
         manifestLoadingRetryDelay: 100,
-        levelLoadingTimeOut: effectiveProxy ? 4500 : 3200,
+        levelLoadingTimeOut: effectiveProxy ? 3800 : 3000,
         levelLoadingMaxRetry: 1,
         levelLoadingRetryDelay: 100,
         fragLoadingTimeOut: 9000,
