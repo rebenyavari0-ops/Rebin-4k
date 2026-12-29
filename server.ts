@@ -768,13 +768,19 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const parsed = parseM3uContent(rawText).slice(0, 150);
+      const allParsed = parseM3uContent(rawText);
+      const maxImport = 300;
+      const parsed = allParsed.slice(0, maxImport);
       if (parsed.length === 0) {
         res.status(400).json({ error: 'هیچ کەناڵێکی دروست لە لیستی M3U نەدۆزرایەوە.' });
         return;
       }
 
-      res.json({ items: parsed });
+      res.json({
+        items: parsed,
+        totalFound: allParsed.length,
+        truncated: allParsed.length > maxImport,
+      });
     } catch {
       res.status(500).json({ error: 'هەڵە ڕوویدا لە خوێندنەوەی لیستی M3U.' });
     }
@@ -808,7 +814,7 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const parsed = parseM3uContent(rawText).slice(0, 150);
+      const parsed = parseM3uContent(rawText).slice(0, 300);
       if (parsed.length === 0) {
         res.status(400).json({ error: 'هیچ کەناڵێکی دروست لە لیستی M3U نەدۆزرایەوە.' });
         return;

@@ -1279,7 +1279,7 @@ export function AdminPanel({ onBackToPlayer }: AdminPanelProps) {
                 <h2 className="text-lg font-bold text-[#F5F2EB]">هاوردەکردنی بەکۆمەڵی لیستی M3U</h2>
               </div>
               <p className="text-xs text-[#A1A1AA] leading-relaxed">
-                بەستەری M3U (HTTP یان HTTPS) یان دەقی لیستی کەناڵەکان لێرە دابنێ بۆ ئەوەی هەموو کەناڵەکان
+                بەستەری M3U (HTTP یان HTTPS) یان دەقی لیستی کەناڵەکان لێرە دابنێ بۆ ئەوەی تا 300 کەناڵ لە یەک جاردا
                 یەکسەر بچنە ناو داتابەیسی هەوری Rebin 4K.
               </p>
               <div>

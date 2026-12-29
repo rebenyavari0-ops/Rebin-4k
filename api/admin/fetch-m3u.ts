@@ -63,7 +63,7 @@ export default async function handler(req: VercelNodeRequest, res: ServerRespons
       return;
     }
 
-    const maxImport = 290;
+    const maxImport = 300;
     const parsed = allParsed.slice(0, maxImport);
 
     sendJson(res, 200, {

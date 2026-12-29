@@ -143,7 +143,7 @@ export function parseM3uClientFallback(content: string): Array<{
     }
   }
 
-  return items.slice(0, 290);
+  return items.slice(0, 300);
 }
 
 function timestampToIso(value: unknown): string {
@@ -259,7 +259,7 @@ export function subscribePublicChannels(
   const q = query(
     collection(db, path),
     where('is_active', '==', 1),
-    limit(300)
+    limit(500)
   );
   return onSnapshot(
     q,
@@ -300,7 +300,7 @@ export async function fetchPublicCatalogOnce(): Promise<{
 
   try {
     const chSnap = await getDocs(
-      query(collection(db, 'channels'), where('is_active', '==', 1), limit(300))
+      query(collection(db, 'channels'), where('is_active', '==', 1), limit(500))
     );
     channels = chSnap.docs
       .map((d) => mapChannelDoc(d.id, d.data()))
@@ -332,7 +332,7 @@ export function subscribeAdminChannels(
   onData: (channels: Channel[]) => void
 ): Unsubscribe {
   const path = 'channels';
-  const q = query(collection(db, path), orderBy('number', 'asc'), limit(300));
+  const q = query(collection(db, path), orderBy('number', 'asc'), limit(500));
   return onSnapshot(
     q,
     (snap) => {
