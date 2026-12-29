@@ -2,7 +2,7 @@ import type { ServerResponse } from 'node:http';
 import { safeFetchPublic, validateStreamUrlSyntax } from './security.ts';
 
 const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024;
-const PLAYLIST_CACHE_TTL_MS = 4000;
+const PLAYLIST_CACHE_TTL_MS = 15000;
 const PLAYLIST_CACHE_MAX = 150;
 const UA_HOST_CACHE_MAX = 250;
 
@@ -15,7 +15,7 @@ const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const VLC_USER_AGENT = 'VLC/3.0.20 LibVLC/3.0.20';
 
-const UA_ORDER: UaProfile[] = ['vlc', 'iptv', 'lavf', 'browser', 'player'];
+const UA_ORDER: UaProfile[] = ['vlc', 'iptv', 'browser', 'lavf', 'player'];
 
 const playlistCache = new Map<string, { body: string; expiresAt: number }>();
 const hostPreferredUa = new Map<string, UaProfile>();
@@ -185,6 +185,16 @@ function buildUpstreamOrigin(rawUrl: string): string | undefined {
   }
 }
 
+function isMasterPlaylistText(playlistText: string): boolean {
+  return /#EXT-X-STREAM-INF:/i.test(playlistText);
+}
+
+function hasPerRequestStreamToken(playlistText: string): boolean {
+  return /\/hlsr\/|[?&](?:token|sig|signature|expires|auth|wmsAuthSign|t|hash|key|s|mac|sess|play_token|e|st|k)=/i.test(
+    playlistText
+  );
+}
+
 export async function handleStreamProxyRequest(
   rawUrl: string,
   options: {
@@ -206,7 +216,7 @@ export async function handleStreamProxyRequest(
       if (cached !== null) {
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-        res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=2, stale-while-revalidate=4');
+        res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=10');
         res.end(cached);
         return;
       }
@@ -244,27 +254,28 @@ export async function handleStreamProxyRequest(
     try {
       fetched = await safeFetchPublic(rawUrl, {
         headers: buildHeaders(candidates[0], requestOrigin),
-        timeoutMs: 2600,
+        timeoutMs: 4500,
       });
     } catch {
       fetched = null;
     }
 
+    // Never retry alternate User-Agents on 429 (rate-limit) or 5xx — parallel retries worsen IP bans
     const shouldRetryStatus = (status: number) =>
       status === 400 ||
       status === 401 ||
       status === 403 ||
       status === 404 ||
       status === 405 ||
-      status === 406 ||
-      status === 429;
+      status === 406;
 
     if (fetched && (fetched.response.ok || fetched.response.status === 206)) {
       if (requestHost) rememberHostUa(requestHost, candidates[0]);
       rememberHostUa(fetched.finalUrl.host.toLowerCase(), candidates[0]);
     } else if (!fetched || shouldRetryStatus(fetched.response.status)) {
       const origin = (fetched ? buildUpstreamOrigin(fetched.finalUrl.href) : undefined) || requestOrigin;
-      const fallbackProfiles = candidates.slice(1);
+      // Limit parallel fallback to at most 2 backup UAs so strict max_connections panels don't block us
+      const fallbackProfiles = candidates.slice(1, 3);
       const raceControllers = fallbackProfiles.map(() => new AbortController());
       let won = false;
 
@@ -272,7 +283,7 @@ export async function handleStreamProxyRequest(
         fallbackProfiles.map(async (profile, idx) => {
           const attempt = await safeFetchPublic(rawUrl, {
             headers: buildHeaders(profile, origin),
-            timeoutMs: 3600,
+            timeoutMs: 3800,
             signal: raceControllers[idx].signal,
           });
           if (!attempt || (!attempt.response.ok && attempt.response.status !== 206)) {
@@ -346,16 +357,17 @@ export async function handleStreamProxyRequest(
         return;
       }
       const rewritten = rewriteM3u8Playlist(playlistText, safeUrl.href, lockTopVariant);
-      const hasPerRequestToken =
-        /\/hlsr\/|[?&](?:token|sig|signature|expires|auth|wmsAuthSign)=/i.test(rewritten);
-      if (method === 'GET' && !rangeHeader && !hasPerRequestToken) {
+      const hasPerRequestToken = hasPerRequestStreamToken(rewritten);
+      const canCachePlaylist =
+        isMasterPlaylistText(rewritten) && !hasPerRequestToken;
+      if (method === 'GET' && !rangeHeader && canCachePlaylist) {
         setCachedPlaylist(cacheKey, rewritten);
       }
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
       res.setHeader(
         'Cache-Control',
-        hasPerRequestToken ? 'no-cache' : 'public, max-age=0, s-maxage=2, stale-while-revalidate=4'
+        canCachePlaylist ? 'public, max-age=0, s-maxage=10' : 'no-cache, no-store'
       );
       res.end(rewritten);
       return;
@@ -410,16 +422,17 @@ export async function handleStreamProxyRequest(
       }
       const playlistText = Buffer.concat(chunks).toString('utf8');
       const rewritten = rewriteM3u8Playlist(playlistText, safeUrl.href, lockTopVariant);
-      const hasPerRequestToken =
-        /\/hlsr\/|[?&](?:token|sig|signature|expires|auth|wmsAuthSign)=/i.test(rewritten);
-      if (method === 'GET' && !rangeHeader && !hasPerRequestToken) {
+      const hasPerRequestToken = hasPerRequestStreamToken(rewritten);
+      const canCachePlaylist =
+        isMasterPlaylistText(rewritten) && !hasPerRequestToken;
+      if (method === 'GET' && !rangeHeader && canCachePlaylist) {
         setCachedPlaylist(cacheKey, rewritten);
       }
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
       res.setHeader(
         'Cache-Control',
-        hasPerRequestToken ? 'no-cache' : 'public, max-age=0, s-maxage=2, stale-while-revalidate=4'
+        canCachePlaylist ? 'public, max-age=0, s-maxage=10' : 'no-cache, no-store'
       );
       res.end(rewritten);
       return;
