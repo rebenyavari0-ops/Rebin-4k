@@ -250,64 +250,135 @@ export async function handleStreamProxyRequest(
       return;
     }
 
-    let fetched: { response: globalThis.Response; finalUrl: URL } | null = null;
-    try {
-      fetched = await safeFetchPublic(rawUrl, {
-        headers: buildHeaders(candidates[0], requestOrigin),
-        timeoutMs: 4500,
-      });
-    } catch {
-      fetched = null;
-    }
+    const lowerReqPath = rawUrl.split('?')[0].toLowerCase();
+    const isLikelyBinarySegmentReq =
+      lowerReqPath.endsWith('.ts') ||
+      lowerReqPath.endsWith('.m4s') ||
+      lowerReqPath.endsWith('.aac') ||
+      lowerReqPath.endsWith('.mp4');
 
-    // Never retry alternate User-Agents on 429 (rate-limit) or 5xx — parallel retries worsen IP bans
+    // Never retry alternate User-Agents on 429 (rate-limit) or 5xx — parallel retries worsen IP bans.
+    // On binary segments, 404 means the segment expired/vanished so retrying wastes time.
     const shouldRetryStatus = (status: number) =>
       status === 400 ||
       status === 401 ||
       status === 403 ||
-      status === 404 ||
       status === 405 ||
-      status === 406;
+      status === 406 ||
+      (!isLikelyBinarySegmentReq && status === 404);
 
-    if (fetched && (fetched.response.ok || fetched.response.status === 206)) {
-      if (requestHost) rememberHostUa(requestHost, candidates[0]);
-      rememberHostUa(fetched.finalUrl.host.toLowerCase(), candidates[0]);
-    } else if (!fetched || shouldRetryStatus(fetched.response.status)) {
-      const origin = (fetched ? buildUpstreamOrigin(fetched.finalUrl.href) : undefined) || requestOrigin;
-      // Limit parallel fallback to at most 2 backup UAs so strict max_connections panels don't block us
-      const fallbackProfiles = candidates.slice(1, 3);
-      const raceControllers = fallbackProfiles.map(() => new AbortController());
-      let won = false;
+    // Hedged fetch:
+    // - Healthy fast channels send ONLY 1 request.
+    // - If primary UA rejects immediately (400/401/403/405/406/playlist-404), try up to 2 backup UAs sequentially.
+    // - If primary UA hangs silently past 1.6s (UA tarpit), launch 1 single backup UA alongside it and take the winner.
+    const backupProfiles = candidates.slice(1, 3);
+    const primaryCtrl = new AbortController();
+    const backupCtrl = new AbortController();
+    let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+    let settledWinner = false;
+    let winnerProfile: UaProfile | null = null;
+    let fetched: { response: globalThis.Response; finalUrl: URL } | null = null;
 
-      const winner = await Promise.any(
-        fallbackProfiles.map(async (profile, idx) => {
-          const attempt = await safeFetchPublic(rawUrl, {
-            headers: buildHeaders(profile, origin),
-            timeoutMs: 3800,
-            signal: raceControllers[idx].signal,
-          });
-          if (!attempt || (!attempt.response.ok && attempt.response.status !== 206)) {
-            await attempt?.response.body?.cancel().catch(() => {});
-            throw new Error(`UA ${profile} rejected`);
-          }
-          if (won) {
-            await attempt.response.body?.cancel().catch(() => {});
-            throw new Error('Already settled');
-          }
-          won = true;
-          raceControllers.forEach((ctrl, j) => {
-            if (j !== idx) ctrl.abort();
-          });
-          return { profile, attempt };
-        })
-      ).catch(() => null);
-
-      if (winner) {
-        await fetched?.response.body?.cancel().catch(() => {});
-        fetched = winner.attempt;
-        if (requestHost) rememberHostUa(requestHost, winner.profile);
-        rememberHostUa(winner.attempt.finalUrl.host.toLowerCase(), winner.profile);
+    const tryProfile = async (
+      profile: UaProfile,
+      timeoutMs: number,
+      signal: AbortSignal,
+      originOverride?: string
+    ) => {
+      try {
+        return await safeFetchPublic(rawUrl, {
+          headers: buildHeaders(profile, originOverride ?? requestOrigin),
+          timeoutMs,
+          signal,
+        });
+      } catch {
+        return null;
       }
+    };
+
+    const primaryPromise = tryProfile(candidates[0], 5200, primaryCtrl.signal).then((attempt) => ({
+      profile: candidates[0],
+      attempt,
+    }));
+
+    const startHedge = () =>
+      backupProfiles[0]
+        ? new Promise<{ profile: UaProfile; attempt: { response: globalThis.Response; finalUrl: URL } | null }>(
+            (resolve) => {
+              hedgeTimer = setTimeout(() => {
+                if (settledWinner) {
+                  resolve({ profile: backupProfiles[0], attempt: null });
+                  return;
+                }
+                void tryProfile(backupProfiles[0], 3400, backupCtrl.signal).then((attempt) => {
+                  resolve({ profile: backupProfiles[0], attempt });
+                });
+              }, 1600);
+            }
+          )
+        : null;
+
+    const hedgePromise = startHedge();
+    const firstResult = hedgePromise
+      ? await Promise.race([
+          primaryPromise.then((r) => ({ src: 'primary' as const, r })),
+          hedgePromise.then((r) => ({ src: 'hedge' as const, r })),
+        ])
+      : { src: 'primary' as const, r: await primaryPromise };
+
+    if (firstResult.r.attempt && (firstResult.r.attempt.response.ok || firstResult.r.attempt.response.status === 206)) {
+      settledWinner = true;
+      if (hedgeTimer) clearTimeout(hedgeTimer);
+      if (firstResult.src === 'primary') backupCtrl.abort();
+      else primaryCtrl.abort();
+      fetched = firstResult.r.attempt;
+      winnerProfile = firstResult.r.profile;
+    } else if (hedgePromise && firstResult.src === 'hedge' && !settledWinner) {
+      // Hedge finished first without success (or aborted); wait for primary
+      const primaryRes = await primaryPromise;
+      if (primaryRes.attempt && (primaryRes.attempt.response.ok || primaryRes.attempt.response.status === 206)) {
+        await firstResult.r.attempt?.response.body?.cancel().catch(() => {});
+        settledWinner = true;
+        fetched = primaryRes.attempt;
+        winnerProfile = primaryRes.profile;
+      } else {
+        if (primaryRes.attempt && firstResult.r.attempt) {
+          await firstResult.r.attempt.response.body?.cancel().catch(() => {});
+        }
+        fetched = primaryRes.attempt ?? firstResult.r.attempt;
+      }
+    } else {
+      // Primary finished first without ok/206
+      if (hedgeTimer) clearTimeout(hedgeTimer);
+      const primaryAttempt = firstResult.r.attempt;
+      fetched = primaryAttempt;
+      if (!primaryAttempt || shouldRetryStatus(primaryAttempt.response.status)) {
+        const origin =
+          (primaryAttempt ? buildUpstreamOrigin(primaryAttempt.finalUrl.href) : undefined) || requestOrigin;
+        for (const profile of backupProfiles) {
+          if (backupCtrl.signal.aborted) break;
+          const retryAttempt = await tryProfile(profile, 2600, backupCtrl.signal, origin);
+          if (retryAttempt && (retryAttempt.response.ok || retryAttempt.response.status === 206)) {
+            await fetched?.response.body?.cancel().catch(() => {});
+            fetched = retryAttempt;
+            winnerProfile = profile;
+            break;
+          }
+          if (retryAttempt) {
+            await retryAttempt.response.body?.cancel().catch(() => {});
+            // Stop immediately if upstream rate-limits or returns 5xx
+            if (!shouldRetryStatus(retryAttempt.response.status)) break;
+          }
+        }
+      }
+      if (!winnerProfile) {
+        backupCtrl.abort();
+      }
+    }
+
+    if (winnerProfile && fetched) {
+      if (requestHost) rememberHostUa(requestHost, winnerProfile);
+      rememberHostUa(fetched.finalUrl.host.toLowerCase(), winnerProfile);
     }
 
     if (!fetched) {
@@ -400,6 +471,37 @@ export async function handleStreamProxyRequest(
       void reader.cancel().catch(() => {});
     });
 
+    // Fast-path: for known binary media (.ts/.m4s/.mp4/video/*), flush headers immediately
+    // without blocking on reading the first chunk into memory first.
+    if (definitelyBinaryMedia) {
+      res.statusCode = upstream.status;
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.setHeader(
+        'Cache-Control',
+        isCacheableSegment ? 'public, max-age=20, s-maxage=45' : 'no-cache, no-transform'
+      );
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      const acceptRanges = upstream.headers.get('accept-ranges');
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      if (typeof res.flushHeaders === 'function') {
+        res.flushHeaders();
+      }
+      while (!clientClosed && !res.writableEnded) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && !clientClosed && !res.writableEnded) {
+          res.write(Buffer.from(value));
+        }
+      }
+      if (!res.writableEnded) {
+        res.end();
+      }
+      return;
+    }
+
     const first = await reader.read();
     if (first.done || !first.value) {
       res.statusCode = upstream.status;
@@ -409,7 +511,7 @@ export async function handleStreamProxyRequest(
     }
 
     // Detect extensionless HLS playlists served as text/plain or octet-stream
-    if (!definitelyBinaryMedia && startsWithExtM3u(first.value)) {
+    if (startsWithExtM3u(first.value)) {
       const chunks: Buffer[] = [Buffer.from(first.value)];
       let totalBytes = first.value.byteLength;
       while (totalBytes < MAX_PLAYLIST_BYTES) {
@@ -439,7 +541,7 @@ export async function handleStreamProxyRequest(
     }
 
     // Reject HTML webpages (e.g. play.php web players) instead of feeding HTML to <video>
-    if (!definitelyBinaryMedia && lowerType.includes('text/html') && !startsWithExtM3u(first.value)) {
+    if (lowerType.includes('text/html') && !startsWithExtM3u(first.value)) {
       await reader.cancel().catch(() => {});
       res.statusCode = 415;
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');

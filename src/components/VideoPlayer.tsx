@@ -183,9 +183,9 @@ function browserMseSupportsHevc(codecHint?: string): boolean {
 }
 
 type ModeCacheRecord = { mode: PlaybackModeCacheEntry; raw?: boolean; ts: number };
-type HostCacheRecord = { useProxy: boolean; ts: number };
+type HostCacheRecord = { useProxy: boolean; proxyBlocked?: boolean; ts: number };
 
-const HOST_CACHE_STORAGE_KEY = 'rebin4k_host_cache_v2';
+const HOST_CACHE_STORAGE_KEY = 'rebin4k_host_cache_v3';
 const HOST_CACHE_MAX_ENTRIES = 120;
 
 function getStreamHostKey(rawUrl: string): string {
@@ -205,11 +205,15 @@ function readPersistedHostCache(): Map<string, HostCacheRecord> {
   try {
     const raw = window.localStorage.getItem(HOST_CACHE_STORAGE_KEY);
     if (!raw) return map;
-    const parsed = JSON.parse(raw) as Record<string, { useProxy?: boolean; ts?: number }>;
+    const parsed = JSON.parse(raw) as Record<string, { useProxy?: boolean; proxyBlocked?: boolean; ts?: number }>;
     const now = Date.now();
     for (const [key, val] of Object.entries(parsed)) {
       if (val && typeof val.useProxy === 'boolean' && typeof val.ts === 'number' && now - val.ts < MODE_CACHE_TTL_MS) {
-        map.set(key, { useProxy: val.useProxy, ts: val.ts });
+        map.set(key, {
+          useProxy: val.useProxy,
+          proxyBlocked: val.proxyBlocked ? true : undefined,
+          ts: val.ts,
+        });
       }
     }
   } catch {
@@ -533,11 +537,12 @@ export function VideoPlayer({
   const cachedRaw = Boolean(cachedEntry?.raw);
   const hostPrefersProxy = Boolean(cachedHost?.useProxy);
   const hostPrefersDirect = cachedHost ? !cachedHost.useProxy : false;
+  const hostProxyBlockedOnTv = isAndroidTvWebView && Boolean(cachedHost?.proxyBlocked);
 
   const preferDirectOnTv =
     isAndroidTvWebView &&
     !cachedMode &&
-    !hostPrefersProxy &&
+    (!hostPrefersProxy || hostProxyBlockedOnTv) &&
     Boolean(originalStreamUrl) &&
     !originalStreamUrl.toLowerCase().includes('/api/stream-proxy');
 
@@ -554,24 +559,24 @@ export function VideoPlayer({
       cachedMode === 'native-proxy' ||
       cachedMode === 'hls-proxy' ||
       cachedMode === 'mpegts-proxy' ||
-      (!cachedMode && hostPrefersProxy),
+      (!cachedMode && hostPrefersProxy && !hostProxyBlockedOnTv),
     bypassProxy:
       preferDirectOnTv ||
       (hostPrefersDirect && isAndroidTvWebView) ||
       cachedMode === 'native-direct' ||
       cachedMode === 'mpegts-direct' ||
       cachedMode === 'hls-direct',
-    // On Android TV WebView, start with locked hls.js directly (NO blurry native ABR, NO Vercel hop)
-    // so every multi-variant channel starts razor-sharp at 4K/1080p and never drops to ugly SD.
-    // Pure HEVC channels hand off to native hardware MediaCodec immediately in MANIFEST_PARSED.
+    // On Android TV WebView, start with locked hls.js directly (NO blurry native ABR, NO Vercel hop).
+    // If this provider previously blocked Vercel cloud proxy and worked via native-direct, start there
+    // directly so channels open in ~1s instead of wasting 10-15s failing CORS + proxy first.
     forceNative:
       cachedMode === 'native-direct' ||
       cachedMode === 'native-proxy' ||
-      (!cachedMode && isIosDevice),
+      (!cachedMode && (isIosDevice || (hostProxyBlockedOnTv && !isRawOnlyMpegTsOnTv))),
     forceHls:
       cachedMode === 'hls-direct' ||
       cachedMode === 'hls-proxy' ||
-      (!cachedMode && isAndroidTvWebView && !isRawOnlyMpegTsOnTv),
+      (!cachedMode && isAndroidTvWebView && !isRawOnlyMpegTsOnTv && !hostProxyBlockedOnTv),
     forceMpegTs:
       cachedMode === 'mpegts-direct' ||
       cachedMode === 'mpegts-proxy' ||
@@ -583,12 +588,12 @@ export function VideoPlayer({
       cachedMode === 'hls-proxy' ||
       cachedMode === 'mpegts-proxy' ||
       (!cachedMode && hostPrefersProxy),
-    triedHlsDirect: cachedMode === 'hls-direct',
-    triedHlsProxy: cachedMode === 'hls-proxy',
+    triedHlsDirect: cachedMode === 'hls-direct' || hostProxyBlockedOnTv,
+    triedHlsProxy: cachedMode === 'hls-proxy' || hostProxyBlockedOnTv,
     triedMpegTsDirect: cachedMode === 'mpegts-direct',
     triedMpegTsProxy: cachedMode === 'mpegts-proxy',
     triedNativeDirect: cachedMode === 'native-direct',
-    triedNativeProxy: cachedMode === 'native-proxy',
+    triedNativeProxy: cachedMode === 'native-proxy' || hostProxyBlockedOnTv,
   };
   const currentFlags = channelFlags.id === activeChannelId ? channelFlags : defaultFlags;
   const {
@@ -1038,13 +1043,23 @@ export function VideoPlayer({
         ts: Date.now(),
       });
       writePersistedModeCache(channelModeCacheRef.current);
-      // Record only server-level CORS/proxy preference (never raw format) so one
+      // Record server-level CORS/proxy preference (never raw format) so one
       // fallback channel cannot force every other healthy channel on the same server into raw MPEG-TS.
+      // On Android TV, if the cloud proxy already failed for this channel and native-direct worked,
+      // remember proxyBlocked so other channels from this provider open straight via TV Wi-Fi (~1s).
       if (hostCacheKey && hostModeCacheRef.current) {
         const usedProxy =
           mode === 'hls-proxy' || mode === 'mpegts-proxy' || mode === 'native-proxy';
+        const prevHost = hostModeCacheRef.current.get(hostCacheKey);
+        const proxyBlocked =
+          usedProxy
+            ? undefined
+            : isAndroidTvWebView && mode === 'native-direct' && (triedHlsProxy || triedProxy)
+              ? true
+              : prevHost?.proxyBlocked;
         hostModeCacheRef.current.set(hostCacheKey, {
           useProxy: usedProxy,
+          proxyBlocked,
           ts: Date.now(),
         });
         writePersistedHostCache(hostModeCacheRef.current);
@@ -1118,11 +1133,13 @@ export function VideoPlayer({
       return false;
     };
 
-    const tryNativeFallback = (isHevc = false): boolean => {
-      // On Android TV WebView, try proxied native <video> first so the server proxy strips out
-      // lower-quality variants and Android's built-in ABR cannot downgrade quality by speed.
-      // Fall back to direct native <video> only if the proxy fails (e.g. datacenter IP block).
-      if (isAndroidTvWebView && canPlayNativeHls && !triedNativeProxy) {
+    const tryNativeFallback = (isHevc = false, skipProxy = false): boolean => {
+      // On Android TV WebView:
+      // - If handing off for HEVC codec (proxy itself worked), try proxied native <video> first so
+      //   lower-quality variants stay stripped and Android ABR cannot drop quality.
+      // - If proxy already failed with a network/timeout error (skipProxy = true), jump straight to
+      //   direct native <video> from the TV's own Wi-Fi/ISP IP instead of wasting another 5s on proxy.
+      if (isAndroidTvWebView && canPlayNativeHls && !skipProxy && !triedNativeProxy) {
         updateChannelFlags(() => ({
           forceNative: true,
           forceHls: false,
@@ -1143,6 +1160,7 @@ export function VideoPlayer({
           bypassProxy: true,
           useProxy: false,
           triedNativeDirect: true,
+          triedNativeProxy: skipProxy ? true : triedNativeProxy,
         }));
         return true;
       }
@@ -1157,7 +1175,7 @@ export function VideoPlayer({
         }));
         return true;
       }
-      if (canPlayNativeHls && !triedNativeProxy) {
+      if (canPlayNativeHls && !skipProxy && !triedNativeProxy) {
         updateChannelFlags(() => ({
           forceNative: true,
           forceHls: false,
@@ -1267,7 +1285,7 @@ export function VideoPlayer({
         if (!settled && video.readyState < 2) {
           advanceMpegTsFallback();
         }
-      }, 5500);
+      }, 4200);
 
       const handleReady = () => {
         if (!effectActive) return;
@@ -1410,23 +1428,73 @@ export function VideoPlayer({
         maxBufferSize: isAndroidTvWebView ? 20 * 1000 * 1000 : 60 * 1000 * 1000,
         backBufferLength: isAndroidTvWebView ? 4 : 10,
         maxBufferHole: 0.5,
-        manifestLoadingTimeOut: effectiveProxy ? 5500 : 2200,
+        manifestLoadingTimeOut: effectiveProxy ? 6500 : 1800,
         manifestLoadingMaxRetry: 0,
         manifestLoadingRetryDelay: 100,
-        levelLoadingTimeOut: effectiveProxy ? 5000 : 3500,
-        levelLoadingMaxRetry: 1,
+        levelLoadingTimeOut: effectiveProxy ? 5000 : 2500,
+        levelLoadingMaxRetry: 0,
         levelLoadingRetryDelay: 100,
-        fragLoadingTimeOut: 9000,
-        fragLoadingMaxRetry: 2,
+        fragLoadingTimeOut: 6000,
+        fragLoadingMaxRetry: 1,
         fragLoadingRetryDelay: 150,
       });
       slotHlsRefs.current[targetSlot] = hls;
       hls.loadSource(resolvedUrl);
       hls.attachMedia(video);
 
+      let hlsStarted = false;
+      const clearHlsStartupWatchdog = () => {
+        if (hlsStartupWatchdog) {
+          window.clearTimeout(hlsStartupWatchdog);
+          hlsStartupWatchdog = 0;
+        }
+      };
+
+      let hlsStartupWatchdog = window.setTimeout(() => {
+        if (!effectActive || hlsStarted) return;
+        if (video.readyState >= 2 || video.videoWidth > 0) return;
+        // Never spin endlessly on a slow/stalled hls.js stream: advance immediately
+        if (!effectiveProxy && !triedProxy) {
+          updateChannelFlags(() => ({
+            useProxy: true,
+            bypassProxy: false,
+            triedProxy: true,
+            triedHlsDirect: true,
+            triedHlsProxy: true,
+          }));
+          return;
+        }
+        if (tryNativeFallback(false, effectiveProxy)) return;
+        if (!disableXtreamHls && xtreamHlsCandidate) {
+          const keepProxyForMixed = !isAndroidTvWebView && needsMixedContentProxy;
+          updateChannelFlags(() => ({
+            disableXtreamHls: true,
+            allowAllVariants: false,
+            forceHls: false,
+            forceMpegTs: canUseMpegTs && !isIosDevice,
+            forceNative: isIosDevice,
+            hevcNativeHandOff: false,
+            bypassProxy: isAndroidTvWebView,
+            useProxy: keepProxyForMixed,
+            triedProxy: keepProxyForMixed,
+            triedHlsDirect: true,
+            triedHlsProxy: true,
+            triedMpegTsDirect: false,
+            triedMpegTsProxy: false,
+            triedNativeDirect: keepProxyForMixed,
+            triedNativeProxy: isAndroidTvWebView && effectiveProxy,
+          }));
+          return;
+        }
+        if (!isIosDevice && tryMpegTsFallback()) return;
+        failWithError(buildErrorMessage());
+      }, isIosDevice ? 8500 : 7500);
+
       const handleHlsFrameReady = () => {
         if (!effectActive) return;
         if (video.videoWidth > 0 && video.videoHeight > 0) {
+          hlsStarted = true;
+          clearHlsStartupWatchdog();
           recordWorkingMode();
           commitSlotSwap();
         }
@@ -1436,6 +1504,8 @@ export function VideoPlayer({
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
         if (!effectActive || playedOnFirstFrag) return;
         playedOnFirstFrag = true;
+        hlsStarted = true;
+        clearHlsStartupWatchdog();
         attemptPlay();
       });
 
@@ -1565,6 +1635,7 @@ export function VideoPlayer({
               window.clearInterval(hlsVideoCheckTimer);
               // 3. If Xtream URL was auto-converted to .m3u8, try the original raw stream URL next
               if (!disableXtreamHls && xtreamHlsCandidate) {
+                const keepProxyForMixed = !isAndroidTvWebView && needsMixedContentProxy;
                 updateChannelFlags(() => ({
                   disableXtreamHls: true,
                   allowAllVariants: false,
@@ -1573,13 +1644,13 @@ export function VideoPlayer({
                   forceNative: isIosDevice,
                   hevcNativeHandOff: false,
                   bypassProxy: isAndroidTvWebView,
-                  useProxy: false,
-                  triedProxy: false,
-                  triedHlsDirect: false,
-                  triedHlsProxy: false,
+                  useProxy: keepProxyForMixed,
+                  triedProxy: keepProxyForMixed,
+                  triedHlsDirect: true,
+                  triedHlsProxy: true,
                   triedMpegTsDirect: false,
                   triedMpegTsProxy: false,
-                  triedNativeDirect: false,
+                  triedNativeDirect: keepProxyForMixed,
                   triedNativeProxy: false,
                 }));
                 return;
@@ -1635,12 +1706,12 @@ export function VideoPlayer({
             bypassProxy: isAndroidTvWebView,
             useProxy: keepProxyForMixed,
             triedProxy: keepProxyForMixed,
-            triedHlsDirect: false,
-            triedHlsProxy: false,
+            triedHlsDirect: true,
+            triedHlsProxy: true,
             triedMpegTsDirect: false,
             triedMpegTsProxy: false,
             triedNativeDirect: keepProxyForMixed,
-            triedNativeProxy: false,
+            triedNativeProxy: isAndroidTvWebView && effectiveProxy,
           }));
         };
 
@@ -1683,8 +1754,19 @@ export function VideoPlayer({
             return;
           }
           if (!effectiveProxy && !triedProxy) {
-            updateChannelFlags(() => ({ useProxy: true, bypassProxy: false, triedProxy: true }));
+            updateChannelFlags(() => ({
+              useProxy: true,
+              bypassProxy: false,
+              triedProxy: true,
+              triedHlsDirect: true,
+              triedHlsProxy: true,
+            }));
             return;
+          }
+          // If the proxy already failed with a network error on Android TV (e.g. datacenter IP block /
+          // 403 / 429 / 502 / 504 / timeout), jump straight to direct native <video> from the TV's own IP!
+          if (effectiveProxy && isAndroidTvWebView && !triedNativeDirect && canPlayNativeHls) {
+            if (tryNativeFallback(false, true)) return;
           }
           if (
             isUsingConvertedXtreamHls &&
@@ -1698,14 +1780,17 @@ export function VideoPlayer({
             fallBackToRawOriginal();
             return;
           }
-          if (
-            statusCode !== 404 &&
-            statusCode !== 400 &&
-            statusCode !== 401 &&
-            statusCode !== 403 &&
-            statusCode !== 429 &&
-            networkRetryAttempts < 1
-          ) {
+          const isTimeoutOrServerFail =
+            !statusCode ||
+            statusCode === 0 ||
+            statusCode === 404 ||
+            statusCode === 400 ||
+            statusCode === 401 ||
+            statusCode === 403 ||
+            statusCode === 429 ||
+            statusCode === 502 ||
+            statusCode === 504;
+          if (!isTimeoutOrServerFail && networkRetryAttempts < 1) {
             networkRetryAttempts += 1;
             hls.startLoad();
             return;
@@ -1714,9 +1799,7 @@ export function VideoPlayer({
             fallBackToRawOriginal();
             return;
           }
-          // On Android TV WebView, if the cloud proxy failed (e.g. datacenter IP blocked / 403 / 429 / 502),
-          // fall back to direct native <video> straight from the TV's own Wi-Fi/ISP IP.
-          if (tryNativeFallback()) return;
+          if (tryNativeFallback(false, effectiveProxy)) return;
           failWithError(buildErrorMessage(statusCode, proxyHeaderPresent));
           return;
         }
@@ -1770,6 +1853,7 @@ export function VideoPlayer({
 
       return () => {
         effectActive = false;
+        clearHlsStartupWatchdog();
         window.clearInterval(hlsVideoCheckTimer);
         video.removeEventListener('loadedmetadata', handleHlsFrameReady);
         video.removeEventListener('loadeddata', handleHlsFrameReady);
@@ -1879,8 +1963,9 @@ export function VideoPlayer({
         }));
         return;
       }
-      // 3. If Xtream URL was auto-converted to .m3u8, fall back to the original raw URL
+      // 3. If Xtream URL was auto-converted to .m3u8, fall back to the original raw URL once
       if (!disableXtreamHls && xtreamHlsCandidate) {
+        const keepProxyForMixed = !isAndroidTvWebView && needsMixedContentProxy;
         updateChannelFlags(() => ({
           disableXtreamHls: true,
           allowAllVariants: false,
@@ -1889,14 +1974,14 @@ export function VideoPlayer({
           forceMpegTs: canUseMpegTs && !isIosDevice,
           hevcNativeHandOff: false,
           bypassProxy: isAndroidTvWebView,
-          useProxy: false,
-          triedHlsDirect: false,
-          triedHlsProxy: false,
+          useProxy: keepProxyForMixed,
+          triedHlsDirect: true,
+          triedHlsProxy: true,
           triedMpegTsDirect: false,
           triedMpegTsProxy: false,
-          triedNativeDirect: false,
-          triedNativeProxy: false,
-          triedProxy: false,
+          triedNativeDirect: keepProxyForMixed,
+          triedNativeProxy: isAndroidTvWebView && nextTriedProxy,
+          triedProxy: keepProxyForMixed,
         }));
         return;
       }
@@ -1917,13 +2002,13 @@ export function VideoPlayer({
       );
     };
 
-    // Startup watchdog: keep TV at 5.8s untouched, give iOS cellular LTE 7.2s on native hardware HLS
+    // Startup watchdog: tight timeouts so dead/blocked streams fail fast and never hang
     let watchdogTimer = window.setTimeout(() => {
       if (!effectActive) return;
       if (!settled && video.readyState < 2) {
         advanceNativeFallback(false);
       }
-    }, isAndroidTvWebView ? 5800 : isIosDevice ? 7200 : 5200);
+    }, isAndroidTvWebView ? 4800 : isIosDevice ? 6500 : 4500);
 
     const handleReady = () => {
       if (!effectActive) return;
