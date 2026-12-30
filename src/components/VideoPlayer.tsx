@@ -118,7 +118,7 @@ type PlaybackModeCacheEntry =
   | 'mpegts-direct'
   | 'mpegts-proxy';
 
-const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v11';
+const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v12';
 const MODE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MODE_CACHE_MAX_ENTRIES = 160;
 
@@ -183,9 +183,9 @@ function browserMseSupportsHevc(codecHint?: string): boolean {
 }
 
 type ModeCacheRecord = { mode: PlaybackModeCacheEntry; raw?: boolean; ts: number };
-type HostCacheRecord = { useProxy: boolean; proxyBlocked?: boolean; ts: number };
+type HostCacheRecord = { useProxy: boolean; ts: number };
 
-const HOST_CACHE_STORAGE_KEY = 'rebin4k_host_cache_v3';
+const HOST_CACHE_STORAGE_KEY = 'rebin4k_host_cache_v4';
 const HOST_CACHE_MAX_ENTRIES = 120;
 
 function getStreamHostKey(rawUrl: string): string {
@@ -205,15 +205,11 @@ function readPersistedHostCache(): Map<string, HostCacheRecord> {
   try {
     const raw = window.localStorage.getItem(HOST_CACHE_STORAGE_KEY);
     if (!raw) return map;
-    const parsed = JSON.parse(raw) as Record<string, { useProxy?: boolean; proxyBlocked?: boolean; ts?: number }>;
+    const parsed = JSON.parse(raw) as Record<string, { useProxy?: boolean; ts?: number }>;
     const now = Date.now();
     for (const [key, val] of Object.entries(parsed)) {
       if (val && typeof val.useProxy === 'boolean' && typeof val.ts === 'number' && now - val.ts < MODE_CACHE_TTL_MS) {
-        map.set(key, {
-          useProxy: val.useProxy,
-          proxyBlocked: val.proxyBlocked ? true : undefined,
-          ts: val.ts,
-        });
+        map.set(key, { useProxy: val.useProxy, ts: val.ts });
       }
     }
   } catch {
@@ -537,12 +533,11 @@ export function VideoPlayer({
   const cachedRaw = Boolean(cachedEntry?.raw);
   const hostPrefersProxy = Boolean(cachedHost?.useProxy);
   const hostPrefersDirect = cachedHost ? !cachedHost.useProxy : false;
-  const hostProxyBlockedOnTv = isAndroidTvWebView && Boolean(cachedHost?.proxyBlocked);
 
   const preferDirectOnTv =
     isAndroidTvWebView &&
     !cachedMode &&
-    (!hostPrefersProxy || hostProxyBlockedOnTv) &&
+    !hostPrefersProxy &&
     Boolean(originalStreamUrl) &&
     !originalStreamUrl.toLowerCase().includes('/api/stream-proxy');
 
@@ -559,24 +554,25 @@ export function VideoPlayer({
       cachedMode === 'native-proxy' ||
       cachedMode === 'hls-proxy' ||
       cachedMode === 'mpegts-proxy' ||
-      (!cachedMode && hostPrefersProxy && !hostProxyBlockedOnTv),
+      (!cachedMode && hostPrefersProxy),
     bypassProxy:
       preferDirectOnTv ||
       (hostPrefersDirect && isAndroidTvWebView) ||
       cachedMode === 'native-direct' ||
       cachedMode === 'mpegts-direct' ||
       cachedMode === 'hls-direct',
-    // On Android TV WebView, start with locked hls.js directly (NO blurry native ABR, NO Vercel hop).
-    // If this provider previously blocked Vercel cloud proxy and worked via native-direct, start there
-    // directly so channels open in ~1s instead of wasting 10-15s failing CORS + proxy first.
+    // Always start Android TV APK users on locked hls.js (never uncontrolled blurry native-direct ABR)
+    // so every APK gets the sharpest 4K/1080p/720p stream locked by default.
+    // Never restore cached native-direct blindly on TV if we can use locked hls.js or SD-stripped native-proxy.
     forceNative:
-      cachedMode === 'native-direct' ||
       cachedMode === 'native-proxy' ||
-      (!cachedMode && (isIosDevice || (hostProxyBlockedOnTv && !isRawOnlyMpegTsOnTv))),
+      (!isAndroidTvWebView && cachedMode === 'native-direct') ||
+      (!cachedMode && isIosDevice),
     forceHls:
       cachedMode === 'hls-direct' ||
       cachedMode === 'hls-proxy' ||
-      (!cachedMode && isAndroidTvWebView && !isRawOnlyMpegTsOnTv && !hostProxyBlockedOnTv),
+      (isAndroidTvWebView && cachedMode === 'native-direct') ||
+      (!cachedMode && isAndroidTvWebView && !isRawOnlyMpegTsOnTv),
     forceMpegTs:
       cachedMode === 'mpegts-direct' ||
       cachedMode === 'mpegts-proxy' ||
@@ -588,12 +584,12 @@ export function VideoPlayer({
       cachedMode === 'hls-proxy' ||
       cachedMode === 'mpegts-proxy' ||
       (!cachedMode && hostPrefersProxy),
-    triedHlsDirect: cachedMode === 'hls-direct' || hostProxyBlockedOnTv,
-    triedHlsProxy: cachedMode === 'hls-proxy' || hostProxyBlockedOnTv,
+    triedHlsDirect: cachedMode === 'hls-direct',
+    triedHlsProxy: cachedMode === 'hls-proxy',
     triedMpegTsDirect: cachedMode === 'mpegts-direct',
     triedMpegTsProxy: cachedMode === 'mpegts-proxy',
-    triedNativeDirect: cachedMode === 'native-direct',
-    triedNativeProxy: cachedMode === 'native-proxy' || hostProxyBlockedOnTv,
+    triedNativeDirect: !isAndroidTvWebView && cachedMode === 'native-direct',
+    triedNativeProxy: cachedMode === 'native-proxy',
   };
   const currentFlags = channelFlags.id === activeChannelId ? channelFlags : defaultFlags;
   const {
@@ -1037,29 +1033,22 @@ export function VideoPlayer({
             : effectiveProxy
               ? 'native-proxy'
               : 'native-direct');
-      channelModeCacheRef.current.set(modeCacheKey, {
-        mode,
-        raw: disableXtreamHls || undefined,
-        ts: Date.now(),
-      });
-      writePersistedModeCache(channelModeCacheRef.current);
-      // Record server-level CORS/proxy preference (never raw format) so one
-      // fallback channel cannot force every other healthy channel on the same server into raw MPEG-TS.
-      // On Android TV, if the cloud proxy already failed for this channel and native-direct worked,
-      // remember proxyBlocked so other channels from this provider open straight via TV Wi-Fi (~1s).
+      // Never persist uncontrolled blurry native-direct as the default TV startup mode;
+      // keep per-channel cache focused on locked hls.js, mpegts.js, or SD-stripped native-proxy.
+      if (!(isAndroidTvWebView && mode === 'native-direct')) {
+        channelModeCacheRef.current.set(modeCacheKey, {
+          mode,
+          raw: disableXtreamHls || undefined,
+          ts: Date.now(),
+        });
+        writePersistedModeCache(channelModeCacheRef.current);
+      }
+      // Record only server-level CORS/proxy preference (never raw format or blurry native-direct).
       if (hostCacheKey && hostModeCacheRef.current) {
         const usedProxy =
           mode === 'hls-proxy' || mode === 'mpegts-proxy' || mode === 'native-proxy';
-        const prevHost = hostModeCacheRef.current.get(hostCacheKey);
-        const proxyBlocked =
-          usedProxy
-            ? undefined
-            : isAndroidTvWebView && mode === 'native-direct' && (triedHlsProxy || triedProxy)
-              ? true
-              : prevHost?.proxyBlocked;
         hostModeCacheRef.current.set(hostCacheKey, {
           useProxy: usedProxy,
-          proxyBlocked,
           ts: Date.now(),
         });
         writePersistedHostCache(hostModeCacheRef.current);

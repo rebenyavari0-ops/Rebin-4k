@@ -135,7 +135,9 @@ function sortMasterVariantsHighestFirst(lines: string[], lockTopVariant = true):
 
   if (variants.length <= 1) return lines;
   variants.sort((a, b) => (b.tier !== a.tier ? b.tier - a.tier : b.quality - a.quality));
-  const selected = lockTopVariant ? [variants[0]] : variants;
+  const hdOrBetter = variants.filter((v) => v.tier > 0);
+  const crispPool = hdOrBetter.length > 0 ? hdOrBetter : variants;
+  const selected = lockTopVariant ? [crispPool[0]] : crispPool;
   return [...headerLines, ...selected.flatMap((v) => v.block), ...trailingLines];
 }
 
