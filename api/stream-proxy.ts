@@ -11,12 +11,20 @@ export default async function handler(req: VercelNodeRequest, res: ServerRespons
 
   const rawUrl = getQueryParam(req, 'url');
   const allowAllVariants = getQueryParam(req, 'all') === '1';
+  const rawDirect = getQueryParam(req, 'direct');
+  const directMode =
+    rawDirect === '1' || rawDirect === 'all'
+      ? 'all'
+      : rawDirect === 'https'
+        ? 'https'
+        : 'none';
   const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
 
   await handleStreamProxyRequest(rawUrl, {
     method: req.method,
     rangeHeader,
     allowAllVariants,
+    directMode,
     onClose: (listener) => {
       res.on('close', () => {
         if (!res.writableEnded) {

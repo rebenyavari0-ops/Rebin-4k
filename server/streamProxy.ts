@@ -141,19 +141,59 @@ function sortMasterVariantsHighestFirst(lines: string[], lockTopVariant = true):
   return [...headerLines, ...selected.flatMap((v) => v.block), ...trailingLines];
 }
 
+export type DirectSegmentMode = 'none' | 'all' | 'https';
+
+function buildProxyUrl(
+  absUrl: string,
+  options: { allowAllVariants?: boolean; directMode?: DirectSegmentMode } = {}
+): string {
+  const params = [`url=${encodeURIComponent(absUrl)}`];
+  if (options.allowAllVariants) params.push('all=1');
+  if (options.directMode === 'all') params.push('direct=1');
+  else if (options.directMode === 'https') params.push('direct=https');
+  return `/api/stream-proxy?${params.join('&')}`;
+}
+
 export function rewriteM3u8Playlist(
   playlistText: string,
   baseForRelative: string,
-  lockTopVariant = true
+  lockTopVariant = true,
+  directMode: DirectSegmentMode = 'none'
 ): string {
-  const rewrittenLines = playlistText.split(/\r?\n/).map((line) => {
+  const isMaster = /#EXT-X-STREAM-INF:/i.test(playlistText);
+  const rawLines = playlistText.split(/\r?\n/);
+  let nextLineIsVariantPlaylist = false;
+
+  const shouldUseDirect = (absUrl: string): boolean => {
+    if (directMode === 'all') return true;
+    if (directMode === 'https' && absUrl.toLowerCase().startsWith('https://')) return true;
+    return false;
+  };
+
+  const rewrittenLines = rawLines.map((line) => {
     const trimmed = line.trim();
     if (!trimmed) return line;
     if (trimmed.startsWith('#')) {
+      if (trimmed.startsWith('#EXT-X-STREAM-INF:')) {
+        nextLineIsVariantPlaylist = true;
+      }
+      const isMediaPlaylistTag =
+        trimmed.startsWith('#EXT-X-MEDIA:') || trimmed.startsWith('#EXT-X-I-FRAME-STREAM-INF:');
       return trimmed.replace(/URI=(["']?)([^"'\s,]+)\1/g, (_match, quote: string, uri: string) => {
         try {
           const abs = new URL(uri, baseForRelative).href;
-          return `URI=${quote}/api/stream-proxy?url=${encodeURIComponent(abs)}${quote}`;
+          // Keep sub-playlists proxied (only ~2KB) so quality lock stays enforced;
+          // allow keys/maps/media segments to go direct when safe.
+          if (isMaster && isMediaPlaylistTag) {
+            return `URI=${quote}${buildProxyUrl(abs, {
+              allowAllVariants: !lockTopVariant,
+              directMode,
+            })}${quote}`;
+          }
+          if (shouldUseDirect(abs)) {
+            return `URI=${quote}${abs}${quote}`;
+          }
+          return `URI=${quote}${buildProxyUrl(abs)}${quote}`;
         } catch {
           return `URI=${quote}${uri}${quote}`;
         }
@@ -163,8 +203,21 @@ export function rewriteM3u8Playlist(
       const pipeIdx = trimmed.indexOf('|');
       const cleanedTarget = (pipeIdx > 0 ? trimmed.slice(0, pipeIdx) : trimmed).trim();
       const abs = new URL(cleanedTarget, baseForRelative).href;
-      return `/api/stream-proxy?url=${encodeURIComponent(abs)}`;
+      const isVariantUrl = nextLineIsVariantPlaylist || (isMaster && /\.m3u8?(?:\?|$)/i.test(abs));
+      nextLineIsVariantPlaylist = false;
+
+      if (isVariantUrl) {
+        return buildProxyUrl(abs, {
+          allowAllVariants: !lockTopVariant,
+          directMode,
+        });
+      }
+      if (shouldUseDirect(abs)) {
+        return abs;
+      }
+      return buildProxyUrl(abs);
     } catch {
+      nextLineIsVariantPlaylist = false;
       return line;
     }
   });
@@ -203,12 +256,20 @@ export async function handleStreamProxyRequest(
     method?: string;
     rangeHeader?: string;
     allowAllVariants?: boolean;
+    directMode?: DirectSegmentMode;
     onClose?: (listener: () => void) => void;
     res: ServerResponse;
   }
 ): Promise<void> {
-  const { method = 'GET', rangeHeader, allowAllVariants = false, onClose, res } = options;
-  const cacheKey = allowAllVariants ? `${rawUrl}|all` : rawUrl;
+  const {
+    method = 'GET',
+    rangeHeader,
+    allowAllVariants = false,
+    directMode = 'none',
+    onClose,
+    res,
+  } = options;
+  const cacheKey = `${rawUrl}|${allowAllVariants ? 'all' : 'top'}|${directMode}`;
   const lockTopVariant = !allowAllVariants;
   res.setHeader('X-Rebin-Proxy', '1');
 
@@ -429,7 +490,7 @@ export async function handleStreamProxyRequest(
         res.end('URL did not return a valid HLS playlist');
         return;
       }
-      const rewritten = rewriteM3u8Playlist(playlistText, safeUrl.href, lockTopVariant);
+      const rewritten = rewriteM3u8Playlist(playlistText, safeUrl.href, lockTopVariant, directMode);
       const hasPerRequestToken = hasPerRequestStreamToken(rewritten);
       const canCachePlaylist =
         isMasterPlaylistText(rewritten) && !hasPerRequestToken;
@@ -525,7 +586,7 @@ export async function handleStreamProxyRequest(
         }
       }
       const playlistText = Buffer.concat(chunks).toString('utf8');
-      const rewritten = rewriteM3u8Playlist(playlistText, safeUrl.href, lockTopVariant);
+      const rewritten = rewriteM3u8Playlist(playlistText, safeUrl.href, lockTopVariant, directMode);
       const hasPerRequestToken = hasPerRequestStreamToken(rewritten);
       const canCachePlaylist =
         isMasterPlaylistText(rewritten) && !hasPerRequestToken;

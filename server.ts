@@ -966,11 +966,19 @@ async function startServer(): Promise<void> {
   app.get('/api/stream-proxy', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const allowAllVariants = req.query.all === '1';
+    const rawDirect = typeof req.query.direct === 'string' ? req.query.direct : '';
+    const directMode =
+      rawDirect === '1' || rawDirect === 'all'
+        ? 'all'
+        : rawDirect === 'https'
+          ? 'https'
+          : 'none';
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
     await handleStreamProxyRequest(rawUrl, {
       method: req.method,
       rangeHeader,
       allowAllVariants,
+      directMode,
       onClose: (listener) => {
         res.on('close', () => {
           if (!res.writableEnded) {

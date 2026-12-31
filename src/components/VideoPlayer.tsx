@@ -118,7 +118,7 @@ type PlaybackModeCacheEntry =
   | 'mpegts-direct'
   | 'mpegts-proxy';
 
-const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v12';
+const MODE_CACHE_STORAGE_KEY = 'rebin4k_mode_cache_v13';
 const MODE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MODE_CACHE_MAX_ENTRIES = 160;
 
@@ -185,7 +185,7 @@ function browserMseSupportsHevc(codecHint?: string): boolean {
 type ModeCacheRecord = { mode: PlaybackModeCacheEntry; raw?: boolean; ts: number };
 type HostCacheRecord = { useProxy: boolean; ts: number };
 
-const HOST_CACHE_STORAGE_KEY = 'rebin4k_host_cache_v4';
+const HOST_CACHE_STORAGE_KEY = 'rebin4k_host_cache_v5';
 const HOST_CACHE_MAX_ENTRIES = 120;
 
 function getStreamHostKey(rawUrl: string): string {
@@ -554,25 +554,25 @@ export function VideoPlayer({
       cachedMode === 'native-proxy' ||
       cachedMode === 'hls-proxy' ||
       cachedMode === 'mpegts-proxy' ||
+      // On Android TV APK, default HLS channels to native-proxy (&direct=1):
+      // Vercel serves ONLY the ~2KB playlist (stripping all ugly SD variants and locking 4K/1080p/720p),
+      // while 100% of video bytes download directly over the TV's own internet (ZERO Vercel video bandwidth!).
+      (!cachedMode && isAndroidTvWebView && !isRawOnlyMpegTsOnTv) ||
       (!cachedMode && hostPrefersProxy),
     bypassProxy:
-      preferDirectOnTv ||
-      (hostPrefersDirect && isAndroidTvWebView) ||
+      preferDirectOnTv && isRawOnlyMpegTsOnTv ||
+      (hostPrefersDirect && isAndroidTvWebView && isRawOnlyMpegTsOnTv) ||
       cachedMode === 'native-direct' ||
       cachedMode === 'mpegts-direct' ||
       cachedMode === 'hls-direct',
-    // Always start Android TV APK users on locked hls.js (never uncontrolled blurry native-direct ABR)
-    // so every APK gets the sharpest 4K/1080p/720p stream locked by default.
-    // Never restore cached native-direct blindly on TV if we can use locked hls.js or SD-stripped native-proxy.
     forceNative:
       cachedMode === 'native-proxy' ||
       (!isAndroidTvWebView && cachedMode === 'native-direct') ||
-      (!cachedMode && isIosDevice),
+      (!cachedMode && (isIosDevice || (isAndroidTvWebView && !isRawOnlyMpegTsOnTv))),
     forceHls:
       cachedMode === 'hls-direct' ||
       cachedMode === 'hls-proxy' ||
-      (isAndroidTvWebView && cachedMode === 'native-direct') ||
-      (!cachedMode && isAndroidTvWebView && !isRawOnlyMpegTsOnTv),
+      (isAndroidTvWebView && cachedMode === 'native-direct'),
     forceMpegTs:
       cachedMode === 'mpegts-direct' ||
       cachedMode === 'mpegts-proxy' ||
@@ -589,7 +589,9 @@ export function VideoPlayer({
     triedMpegTsDirect: cachedMode === 'mpegts-direct',
     triedMpegTsProxy: cachedMode === 'mpegts-proxy',
     triedNativeDirect: !isAndroidTvWebView && cachedMode === 'native-direct',
-    triedNativeProxy: cachedMode === 'native-proxy',
+    triedNativeProxy:
+      cachedMode === 'native-proxy' ||
+      (!cachedMode && isAndroidTvWebView && !isRawOnlyMpegTsOnTv),
   };
   const currentFlags = channelFlags.id === activeChannelId ? channelFlags : defaultFlags;
   const {
@@ -660,13 +662,23 @@ export function VideoPlayer({
   const effectiveProxy =
     bypassProxy && isAndroidTvWebView ? false : useProxy || needsMixedContentProxy;
 
+  const useDirectSegmentsOnTv =
+    effectiveProxy && isAndroidTvWebView && (forceNative || (!forceHls && !preferRawMpegTs));
+  const useDirectHttpsOnIos =
+    effectiveProxy && isIosDevice && (forceNative || !forceHls);
+
   const resolvedUrl = useMemo(() => {
     if (!rawStreamUrl) return '';
     if (effectiveProxy) {
-      return `/api/stream-proxy?url=${encodeURIComponent(rawStreamUrl)}${allowAllVariants ? '&all=1' : ''}`;
+      const directParam = useDirectSegmentsOnTv
+        ? '&direct=1'
+        : useDirectHttpsOnIos
+          ? '&direct=https'
+          : '';
+      return `/api/stream-proxy?url=${encodeURIComponent(rawStreamUrl)}${allowAllVariants ? '&all=1' : ''}${directParam}`;
     }
     return rawStreamUrl;
-  }, [rawStreamUrl, effectiveProxy, allowAllVariants]);
+  }, [rawStreamUrl, effectiveProxy, allowAllVariants, useDirectSegmentsOnTv, useDirectHttpsOnIos]);
 
   useEffect(() => {
     setErrorMsg(null);
